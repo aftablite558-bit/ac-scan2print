@@ -1,0 +1,10 @@
+dist/
+node_modules/
+bun.lock
+package-lock.json
+coverage/
+.firebase/
+.playwright-cli/
+.aistudio/
+public/assets/aistudio/
+docs/

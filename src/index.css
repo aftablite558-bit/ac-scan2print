@@ -1,0 +1,262 @@
+@import 'tailwindcss';
+
+/* ============================================================================
+ * AC Scan2Print — Phase 03 Design System Tokens & Material Primitives
+ * Authority: UI/UX Specification v1.2 §4–§5, §10–§11; Animation v1.1 §3, §7
+ * ============================================================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* 1. Core Colour Palette (UI/UX §4 / §3.1) */
+  --color-void: #06101d;
+  --color-navy-950: #07172a;
+  --color-navy-900: #0a2340;
+  --color-navy-800: #10385c;
+  --color-blue-glow: #168bce;
+  --color-cyan: #19d9f2;
+  --color-cyan-bright: #57f1ff;
+  --color-cyan-deep: #087fad;
+  --color-orange: #ff8a45;
+  --color-orange-soft: #ffb477;
+  --color-white: #f7fcff;
+  --color-text-muted: #b9d0e2;
+  --color-glass-border: rgba(220, 247, 255, 0.34);
+  --color-glass-fill: rgba(164, 221, 255, 0.1);
+  --color-success: #36d69a;
+  --color-warning: #ffbe55;
+  --color-danger: #ff647c;
+
+  /* 2. Derived Surface, Border & Highlight Tokens (UI/UX §5) */
+  --color-surface-crystal: rgba(164, 221, 255, 0.08);
+  --color-surface-frosted: rgba(10, 35, 64, 0.56);
+  --color-surface-smoked: rgba(7, 23, 42, 0.8);
+  --color-surface-liquid: rgba(16, 56, 92, 0.42);
+  --color-border-subtle: rgba(220, 247, 255, 0.18);
+  --color-border-cyan: rgba(87, 241, 255, 0.65);
+  --color-highlight-top: rgba(247, 252, 255, 0.38);
+  --color-highlight-warm: rgba(255, 138, 69, 0.22);
+
+  /* 3. Typography Stack & Fluid Scale (UI/UX §4 / §3.2) */
+  --font-sans:
+    'Manrope', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    sans-serif;
+  --font-mono:
+    'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --type-hero: clamp(2.375rem, 1.5rem + 3.2vw, 4.75rem);
+  --type-section: clamp(1.75rem, 1.25rem + 1.6vw, 3rem);
+  --type-page: clamp(1.625rem, 1.2rem + 1.2vw, 2.5rem);
+  --type-card: clamp(1.0625rem, 1rem + 0.35vw, 1.375rem);
+  --type-body-lg: clamp(1rem, 0.95rem + 0.25vw, 1.25rem);
+  --type-body: clamp(0.875rem, 0.85rem + 0.15vw, 1rem);
+  --type-label: 0.8125rem;
+  --type-button: 0.9375rem;
+
+  /* 4. 4px Spacing Scale & Layout Containers (UI/UX §4 / §3.3) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --space-24: 96px;
+  --space-30: 120px;
+
+  --container-public-max: 1440px;
+  --container-portal-max: 1080px;
+  --container-admin-max: 1600px;
+  --gutter-page: clamp(18px, 5vw, 72px);
+
+  /* 5. Radius System (UI/UX §4 / §3.4) */
+  --radius-control: 12px;
+  --radius-button: 16px;
+  --radius-pill: 999px;
+  --radius-card: 20px;
+  --radius-panel: 28px;
+  --radius-hero: 36px;
+  --radius-orb: 50%;
+
+  /* 6. Shadows & Spatial Depth (Phase 02 §6.2) */
+  --shadow-ambient-sm:
+    0 8px 24px -4px rgba(3, 9, 18, 0.45),
+    inset 0 1px 0 rgba(247, 252, 255, 0.22);
+  --shadow-ambient-md:
+    0 18px 42px -10px rgba(3, 9, 18, 0.6),
+    inset 0 1px 0 rgba(247, 252, 255, 0.28);
+  --shadow-spatial-lg:
+    0 28px 64px -14px rgba(3, 9, 18, 0.72),
+    0 0 36px -8px rgba(25, 217, 242, 0.16);
+  --shadow-cyan-focus:
+    0 0 0 2px #06101d, 0 0 0 4px #57f1ff, 0 0 20px rgba(25, 217, 242, 0.35);
+
+  /* 7. Motion Tokens & Easing (AC-S2P-ANIM-001 §7) */
+  --duration-instant: 100ms;
+  --duration-fast: 180ms;
+  --duration-normal: 280ms;
+  --duration-medium: 400ms;
+  --duration-slow: 600ms;
+  --duration-cinematic: 900ms;
+  --duration-ambient: 12000ms;
+
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 8. Accessibility Tokens */
+  --a11y-touch-min: 44px;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-void);
+    color: var(--color-white);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background:
+      radial-gradient(
+        circle at 18% 12%,
+        rgba(22, 139, 206, 0.22) 0%,
+        transparent 46%
+      ),
+      radial-gradient(
+        circle at 82% 24%,
+        rgba(25, 217, 242, 0.12) 0%,
+        transparent 42%
+      ),
+      linear-gradient(
+        180deg,
+        var(--color-void) 0%,
+        var(--color-navy-950) 45%,
+        var(--color-void) 100%
+      );
+    color: var(--color-white);
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+  }
+
+  :where(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    [tabindex]:not([tabindex='-1'])
+  ):focus-visible {
+    outline: none;
+    box-shadow: var(--shadow-cyan-focus);
+  }
+}
+
+/* Skip to main content accessibility link */
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: var(--space-4);
+  z-index: 100;
+  padding: 10px 18px;
+  border-radius: var(--radius-button);
+  background: var(--color-cyan);
+  color: var(--color-void);
+  font-weight: 700;
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition: top var(--duration-fast) var(--ease-enter);
+}
+
+.skip-link:focus {
+  top: var(--space-4);
+}
+
+/* Liquid Glass Material Primitives (UI/UX §5 / MAT-01..MAT-06) */
+.glass-crystal {
+  background: var(--color-surface-crystal);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--color-glass-border);
+  box-shadow: var(--shadow-ambient-sm);
+}
+
+.glass-frosted {
+  background: var(--color-surface-frosted);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  border: 1px solid var(--color-glass-border);
+  box-shadow: var(--shadow-ambient-md);
+}
+
+.glass-smoked {
+  background: var(--color-surface-smoked);
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  border: 1px solid var(--color-border-subtle);
+  box-shadow: var(--shadow-ambient-md);
+}
+
+.glass-liquid-edge {
+  background:
+    radial-gradient(
+      circle at 88% 92%,
+      var(--color-highlight-warm) 0%,
+      transparent 44%
+    ),
+    linear-gradient(
+      145deg,
+      rgba(25, 217, 242, 0.14) 0%,
+      var(--color-surface-liquid) 55%,
+      rgba(7, 23, 42, 0.72) 100%
+    );
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border: 1px solid var(--color-border-cyan);
+  box-shadow: var(--shadow-spatial-lg);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 1ms;
+    --duration-fast: 1ms;
+    --duration-normal: 1ms;
+    --duration-medium: 1ms;
+    --duration-slow: 1ms;
+    --duration-cinematic: 1ms;
+    --duration-ambient: 0ms;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

@@ -1,0 +1,110 @@
+name: CI & Firebase Hosting
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'feat/**'
+      - 'fix/**'
+      - 'chore/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+
+concurrency:
+  group: ${{github.workflow}}-${{github.ref}}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Format, Lint, Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Check code formatting
+        run: bun run format:check
+
+      - name: Run ESLint and strict TypeScript check
+        run: bun run lint
+
+      - name: Run explicit TypeScript typecheck
+        run: bun run typecheck
+
+      - name: Run unit tests
+        run: bun run test
+
+      - name: Build production bundle
+        run: bun run build
+
+  deploy_firebase_hosting:
+    name: Deploy to Firebase Hosting (scan2print-ac.web.app)
+    needs: verify
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      vars.FIREBASE_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Build production bundle for Firebase Hosting
+        env:
+          VITE_APP_ENV: production
+          VITE_APP_NAME: AC Scan2Print
+          VITE_PUBLIC_SITE_URL: https://scan2print-ac.web.app
+          VITE_TURNSTILE_SITE_KEY: ${{vars.VITE_TURNSTILE_SITE_KEY}}
+          VITE_ERROR_MONITORING_DSN: ${{vars.VITE_ERROR_MONITORING_DSN}}
+          VITE_ENABLE_SPATIAL_3D: ${{vars.VITE_ENABLE_SPATIAL_3D || 'false'}}
+          VITE_SUPABASE_URL: ${{vars.VITE_SUPABASE_URL}}
+          VITE_SUPABASE_ANON_KEY: ${{vars.VITE_SUPABASE_ANON_KEY}}
+          VITE_FIREBASE_API_KEY: ${{vars.VITE_FIREBASE_API_KEY}}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{vars.VITE_FIREBASE_AUTH_DOMAIN}}
+          VITE_FIREBASE_PROJECT_ID: ${{vars.VITE_FIREBASE_PROJECT_ID || vars.FIREBASE_PROJECT_ID || 'aman-computer-scan2print'}}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{vars.VITE_FIREBASE_STORAGE_BUCKET}}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{vars.VITE_FIREBASE_MESSAGING_SENDER_ID}}
+          VITE_FIREBASE_APP_ID: ${{vars.VITE_FIREBASE_APP_ID}}
+          VITE_FIREBASE_MEASUREMENT_ID: ${{vars.VITE_FIREBASE_MEASUREMENT_ID}}
+        run: bun run build
+
+      - name: Deploy dist/ to Firebase Hosting live channel
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{secrets.GITHUB_TOKEN}}
+          firebaseServiceAccount: ${{secrets.FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT}}
+          projectId: ${{vars.FIREBASE_PROJECT_ID || 'aman-computer-scan2print'}}
+          channelId: live

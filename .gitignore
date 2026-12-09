@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.firebase/
+.playwright-cli/
+.aistudio/
+.DS_Store
+*.log
+.env*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12

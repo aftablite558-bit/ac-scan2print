@@ -1,0 +1,22 @@
+# AC Scan2Print — Phase 01: Risk Register
+
+**Document Status:** Complete for Phase 01 (`P1-DEC-08` hardware verification items remain tracked)  
+**Phase:** PHASE 01 — Product Discovery and Scope Lock  
+**Source Authorities:** Architecture MD §0.1, §2.1, §11, §12, §19; UI/UX MD §11, §12; Animation MD §13, §17
+
+---
+
+| Risk ID | Category | Risk Description | Likelihood | Impact | Mitigation Strategy |
+|---|---|---|---|---|---|
+| **RSK-01** | Print Reliability | QZ Tray reports job accepted, but printer jams, runs out of paper, or loses power mid-job; premature deletion would lose customer's document before reprint. | Medium | High | Never purge on QZ dispatch ack. Require Windows Spooler + QZ status verification; route ambiguous outcomes to `NEEDS_RECONCILIATION` and retain files privately until Admin resolves. |
+| **RSK-02** | Print Reliability | Blind auto-retry after uncertain physical outcome prints duplicate copies. | Medium | High | Strictly forbid auto-retry on `NEEDS_RECONCILIATION` / `PRINT_OUTCOME_UNCERTAIN`. Require explicit Admin physical check and audited reprint. |
+| **RSK-03** | Security / Privacy | Unauthorized customer guesses sequential order ID and accesses another customer's order status/metadata. | Low | High | Use UUID internal IDs and separate high-entropy unguessable `public-token` for `/order/[public-token]`. Enforce RLS + server-side validation. |
+| **RSK-04** | Security / Upload Abuse | Malicious or oversized/corrupt/password-protected PDFs exhaust storage or crash server functions. | High | High | Cloudflare Turnstile + IP/session rate limits; strict file-size/page/daily quotas; magic-byte & MIME validation; ClamAV scan; isolated/bounded PDF processing. |
+| **RSK-05** | Security / Credentials | Supabase service-role key, Bridge device secret, or QZ signing private key leaks in frontend bundle or Git. | Low | Critical | Keep all privileged keys server-side or in Windows-protected Bridge storage; never ship shared secret in installer; one-time pairing + immediate revocation. |
+| **RSK-06** | Free-Tier Quotas | Supabase Free pauses after 7 days of inactivity or exhausts 500 MB DB / 1 GB Storage / egress limits. | Medium | High | Immediate post-print purge keeps active storage near zero; draft auto-expiry; strict upload quotas; weekly quota checks; clear maintenance/unavailable state; documented paid-tier migration path. |
+| **RSK-07** | Hardware / Network | Shop Windows PC (`Windows 11 Home Single Language, 64-bit`) reboots, QZ Tray closes, user-session vs Windows service context diverges, or shop internet drops while orders are queued. | Medium | Medium | Package Bridge as auto-starting Windows service (WinSW); verify WinSW + QZ Tray startup behaviour on Windows 11 Home in Phases 11 & 16; bounded lease/heartbeat monitoring; stale-lease reconciliation on reconnect. |
+| **RSK-08** | Printer Routing | Colour or Duplex job routed silently to an incompatible B&W/Single-sided printer, wasting paper and violating quote. | Low | High | Server-side deterministic capability matching against Admin rules; block routing (`ROUTING_BLOCKED`) and alert Admin if no compatible printer is available. |
+| **RSK-09** | Payment Scope Creep | Accidental introduction of UPI/Cash/UTR/payment UI or staff role breaks locked product contract. | Low | High | Enforce locked non-negotiable rules in PRD, UI/UX checklists, and automated acceptance tests verifying zero payment/printer-picker UI for customers. |
+| **RSK-10** | Performance / Accessibility | Heavy 3D Liquid Glass shaders slow down mobile QR customers on mid-range Android phones or break keyboard/screen-reader usability. | Medium | Medium | Restrict 3D showcase to homepage hero/approved shared renderer; zero 3D scenes in Quick Print upload/configure/review/tracking; enforce reduced-motion & non-WebGL static fallbacks. |
+| **RSK-11** | Disaster Recovery | Supabase Free lacks automatic backups; data loss if DB corrupts. | Low | High | Schedule encrypted offline/local DB exports (not stored solely on the shop print PC) and periodically test restoration. |
+| **RSK-12** | Auto-Discovery | Automatic Windows printer discovery detects non-physical/virtual Windows queues alongside physical shop printers. | Medium | Medium | Admin reviews auto-discovered queues, enables only verified physical printers, verifies capabilities (`YES`/`NO`/`UNKNOWN`), and prevents routing to disabled or unverified queues. |

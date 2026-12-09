@@ -1,0 +1,6 @@
+{
+  "name": "AC Scan2Print — Aman Computer",
+  "description": "Automated QR-to-print document printing portal and print operations dashboard for Aman Computer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
