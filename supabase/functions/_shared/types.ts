@@ -113,6 +113,7 @@ export interface ShopSettingsConfig {
   bridge_heartbeat_interval_seconds: number;
   bridge_offline_threshold_seconds: number;
   turnstile_enforced: boolean;
+  require_malware_scan: boolean;
 }
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettingsConfig = {
@@ -145,6 +146,7 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettingsConfig = {
   bridge_heartbeat_interval_seconds: 30,
   bridge_offline_threshold_seconds: 120,
   turnstile_enforced: true,
+  require_malware_scan: true,
 };
 
 export interface PricingRuleRecord {
@@ -234,7 +236,8 @@ export interface OrderDocumentRecord {
   processing_status: DocumentProcessingStatus;
   validation_error_code: string | null;
   validation_error_message: string | null;
-  malware_scan_status: 'PENDING' | 'CLEAN' | 'INFECTED' | 'FAILED';
+  malware_scan_status:
+    'PENDING' | 'NOT_SCANNED' | 'CLEAN' | 'INFECTED' | 'FAILED';
   storage_bucket: 'print-uploads-raw' | 'print-ready' | 'print-previews';
   storage_object_key: string;
 }

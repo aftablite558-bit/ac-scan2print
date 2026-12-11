@@ -11,6 +11,7 @@ const EXPECTED_MIGRATIONS = [
   '202612110002_phase04_core_tables.sql',
   '202612110003_phase04_rls_and_storage.sql',
   '202612110004_phase04_db_functions_and_triggers.sql',
+  '202612110005_phase04_security_and_scan_hardening.sql',
 ];
 
 function readAllMigrations(): string {
@@ -156,4 +157,15 @@ test('database RPC functions enforce exact-paise duplex math and service_role-on
       'GRANT EXECUTE ON FUNCTION public.submit_print_order_tx(UUID, TEXT, TEXT, TEXT, TEXT, public.print_color_mode, public.print_side_mode, INTEGER, TEXT, TEXT) TO service_role',
     ),
   );
+
+  const hardeningSql = fs.readFileSync(
+    path.join(
+      MIGRATIONS_DIR,
+      '202612110005_phase04_security_and_scan_hardening.sql',
+    ),
+    'utf8',
+  );
+  assert.ok(hardeningSql.includes("'NOT_SCANNED'"));
+  assert.ok(hardeningSql.includes('require_malware_scan'));
+  assert.ok(hardeningSql.includes('v_existing.id <> p_order_id'));
 });

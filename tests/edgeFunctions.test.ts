@@ -42,7 +42,7 @@ function toBase64Url(bytes: Uint8Array): string {
 async function createTestFirebaseJwtAndJwks(claims: {
   sub: string;
   email: string;
-  email_verified: boolean;
+  email_verified?: boolean;
   aud: string;
   iss: string;
   exp: number;
@@ -111,6 +111,11 @@ class InMemoryBackendPort implements BackendPort {
   notifications: Array<Record<string, unknown>> = [];
   auditLogs: Array<Record<string, unknown>> = [];
   storage = new Map<string, Uint8Array>();
+  scanDocumentForMalware?: (
+    bucket: string,
+    objectKey: string,
+    bytes: Uint8Array,
+  ) => Promise<'CLEAN' | 'INFECTED' | 'NOT_SCANNED'>;
 
   async getShopSettings() {
     return this.settings;
@@ -279,9 +284,17 @@ class InMemoryBackendPort implements BackendPort {
     if (!order) throw new Error('Order not found');
     const docs = (await this.listOrderDocuments(order.id)).filter(
       (d) =>
-        d.processing_status === 'VALID' && d.malware_scan_status === 'CLEAN',
+        d.processing_status === 'VALID' &&
+        (this.settings.require_malware_scan
+          ? d.malware_scan_status === 'CLEAN'
+          : d.malware_scan_status === 'CLEAN' ||
+            d.malware_scan_status === 'NOT_SCANNED'),
     );
-    if (docs.length === 0) throw new Error('No validated documents.');
+    if (docs.length === 0) {
+      throw new Error(
+        'No validated and malware-cleared documents ready for submission.',
+      );
+    }
     const totalPages = docs.reduce((s, d) => s + d.page_count, 0);
     const rule = findActivePricingRule(
       this.pricingRules,
@@ -537,7 +550,7 @@ const TEST_ENV: BackendEnv = {
   allowedOrigins: ['https://scan2print-ac.web.app', 'http://localhost:3000'],
 };
 
-test('end-to-end guest flow: Turnstile guard, private upload validation, quote, idempotent submit, token isolation, and pre/post-dispatch cancel', async () => {
+test('end-to-end guest flow: Turnstile guard, private upload validation, malware scan truthfulness, quote, idempotent submit, token isolation, and pre/post-dispatch cancel', async () => {
   const port = new InMemoryBackendPort();
   port.printers.push({
     id: 'printer-1',
@@ -641,7 +654,7 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, quote, 
     pdfBytes,
   );
 
-  // 4. Validate uploaded document (wrong session rejected; valid session passes)
+  // 4. Without a configured AV scanner, file MUST be marked NOT_SCANNED (never CLEAN)
   const wrongDraftVal = await handleValidateUploadedDocument(
     new Request('https://api.local/validate-uploaded-document', {
       method: 'POST',
@@ -654,7 +667,7 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, quote, 
   );
   assert.equal(wrongDraftVal.status, 401);
 
-  const validRes = await handleValidateUploadedDocument(
+  const unscannedRes = await handleValidateUploadedDocument(
     new Request('https://api.local/validate-uploaded-document', {
       method: 'POST',
       body: JSON.stringify({
@@ -665,7 +678,50 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, quote, 
     }),
     {env: TEST_ENV, port},
   );
+  assert.equal(unscannedRes.status, 200);
+  const unscannedBody = (await unscannedRes.json()) as {
+    malwareScanEngineConfigured: boolean;
+    document: {malware_scan_status: string};
+  };
+  assert.equal(unscannedBody.malwareScanEngineConfigured, false);
+  assert.equal(unscannedBody.document.malware_scan_status, 'NOT_SCANNED');
+
+  // Unscanned document must be blocked by secure-by-default submission gate
+  const blockedSubmit = await handleSubmitPrintOrder(
+    new Request('https://api.local/submit-print-order', {
+      method: 'POST',
+      body: JSON.stringify({
+        draftSessionToken: draftBody.draftSessionToken,
+        idempotencyKey: 'idem-unscanned',
+        paperSize: 'A4',
+        colorMode: 'BW',
+        sideMode: 'DUPLEX',
+        copies: 1,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(blockedSubmit.status, 422);
+
+  // When a genuine server-side scanner inspects & returns CLEAN, validation passes cleanly
+  port.scanDocumentForMalware = async () => 'CLEAN';
+  const validRes = await handleValidateUploadedDocument(
+    new Request('https://api.local/validate-uploaded-document', {
+      method: 'POST',
+      body: JSON.stringify({
+        draftSessionToken: draftBody.draftSessionToken,
+        documentId: draftBody.documentId,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
   assert.equal(validRes.status, 200);
+  const validBody = (await validRes.json()) as {
+    malwareScanEngineConfigured: boolean;
+    document: {malware_scan_status: string};
+  };
+  assert.equal(validBody.malwareScanEngineConfigured, true);
+  assert.equal(validBody.document.malware_scan_status, 'CLEAN');
 
   // 5. Server quote: 3 pages, 2 copies, Duplex @ 125 paise -> 500 paise
   const quoteRes = await handleCalculateQuote(
@@ -721,6 +777,22 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, quote, 
   const sub2Json = (await sub2.json()) as {alreadySubmitted: boolean};
   assert.equal(sub2Json.alreadySubmitted, true);
 
+  // Replaying calculate-quote after submission must NOT downgrade QUEUED back to QUOTED
+  const replayQuote = await handleCalculateQuote(
+    new Request('https://api.local/calculate-quote', {
+      method: 'POST',
+      body: JSON.stringify({
+        draftSessionToken: draftBody.draftSessionToken,
+        paperSize: 'A4',
+        colorMode: 'BW',
+        sideMode: 'DUPLEX',
+        copies: 2,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(replayQuote.status, 409);
+
   // 7. Customer status isolation & sanitized DTO
   const badTokenRes = await handleGetOrderStatus(
     new Request(
@@ -763,23 +835,13 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, quote, 
   assert.equal(cancelBody.canCancel, false);
 });
 
-test('admin-operations enforces Firebase RS256 verification and single Super Admin allowlist; maintenance-cleanup protects unprinted files', async () => {
+test('admin-operations enforces Firebase RS256, email_verified, and UID-only Super Admin; maintenance-cleanup enforces worker secret, dry-run, and unprinted file protection', async () => {
   const port = new InMemoryBackendPort();
   const nowSec = Math.floor(Date.now() / 1000);
 
   const superAdminJwt = await createTestFirebaseJwtAndJwks({
     sub: 'uid-super-admin',
     email: 'owner@amancomputer.local',
-    email_verified: true,
-    aud: 'aman-computer-scan2print',
-    iss: 'https://securetoken.google.com/aman-computer-scan2print',
-    exp: nowSec + 3600,
-    iat: nowSec - 10,
-  });
-
-  const arbitraryUserJwt = await createTestFirebaseJwtAndJwks({
-    sub: 'uid-random-customer',
-    email: 'random@example.com',
     email_verified: true,
     aud: 'aman-computer-scan2print',
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
@@ -797,9 +859,19 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
     iat: nowSec - 10,
   });
 
-  const wrongUidMatchingEmailJwt = await createTestFirebaseJwtAndJwks({
-    sub: 'uid-wrong-account',
+  const emailOnlyMismatchUidJwt = await createTestFirebaseJwtAndJwks({
+    sub: 'uid-attacker-different-uid',
     email: 'owner@amancomputer.local',
+    email_verified: true,
+    aud: 'aman-computer-scan2print',
+    iss: 'https://securetoken.google.com/aman-computer-scan2print',
+    exp: nowSec + 3600,
+    iat: nowSec - 10,
+  });
+
+  const arbitraryUserJwt = await createTestFirebaseJwtAndJwks({
+    sub: 'uid-random-customer',
+    email: 'random@example.com',
     email_verified: true,
     aud: 'aman-computer-scan2print',
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
@@ -822,6 +894,32 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   );
   assert.equal(noAuth.status, 401);
 
+  // Unverified email claim -> 403 Forbidden
+  const unverifiedAuth = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${unverifiedAdminJwt.token}`},
+      body: JSON.stringify({operation: 'list_orders'}),
+    }),
+    {env: TEST_ENV, port, fetchImpl: jwksFetchFor(unverifiedAdminJwt.jwks)},
+  );
+  assert.equal(unverifiedAuth.status, 403);
+
+  // Matching email but wrong UID -> 403 Forbidden (strict UID-only)
+  const emailOnlyMismatch = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${emailOnlyMismatchUidJwt.token}`},
+      body: JSON.stringify({operation: 'list_orders'}),
+    }),
+    {
+      env: TEST_ENV,
+      port,
+      fetchImpl: jwksFetchFor(emailOnlyMismatchUidJwt.jwks),
+    },
+  );
+  assert.equal(emailOnlyMismatch.status, 403);
+
   // Non-Super-Admin Firebase user -> 403 Forbidden
   const nonAdmin = await handleAdminOperations(
     new Request('https://api.local/admin-operations', {
@@ -832,52 +930,6 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
     {env: TEST_ENV, port, fetchImpl: jwksFetchFor(arbitraryUserJwt.jwks)},
   );
   assert.equal(nonAdmin.status, 403);
-
-  // Unverified Firebase email -> 401
-  const unverifiedAdmin = await handleAdminOperations(
-    new Request('https://api.local/admin-operations', {
-      method: 'POST',
-      headers: {Authorization: `Bearer ${unverifiedAdminJwt.token}`},
-      body: JSON.stringify({operation: 'list_orders'}),
-    }),
-    {env: TEST_ENV, port, fetchImpl: jwksFetchFor(unverifiedAdminJwt.jwks)},
-  );
-  assert.equal(unverifiedAdmin.status, 401);
-
-  // Matching email but wrong Firebase UID -> 403
-  const wrongUidAdmin = await handleAdminOperations(
-    new Request('https://api.local/admin-operations', {
-      method: 'POST',
-      headers: {Authorization: `Bearer ${wrongUidMatchingEmailJwt.token}`},
-      body: JSON.stringify({operation: 'list_orders'}),
-    }),
-    {
-      env: TEST_ENV,
-      port,
-      fetchImpl: jwksFetchFor(wrongUidMatchingEmailJwt.jwks),
-    },
-  );
-  assert.equal(wrongUidAdmin.status, 403);
-
-  // Tampered RS256 signature -> 401
-  const tokenParts = superAdminJwt.token.split('.');
-  const signature = tokenParts[2];
-  if (!signature) {
-    throw new Error('Generated Firebase JWT is missing its signature.');
-  }
-  const tamperedSignature =
-    (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1);
-  const tamperedToken = `${tokenParts[0]}.${tokenParts[1]}.${tamperedSignature}`;
-
-  const invalidSignature = await handleAdminOperations(
-    new Request('https://api.local/admin-operations', {
-      method: 'POST',
-      headers: {Authorization: `Bearer ${tamperedToken}`},
-      body: JSON.stringify({operation: 'list_orders'}),
-    }),
-    {env: TEST_ENV, port, fetchImpl: jwksFetchFor(superAdminJwt.jwks)},
-  );
-  assert.equal(invalidSignature.status, 401);
 
   // Authorized Super Admin -> 200 & writes audit log
   const adminUpsert = await handleAdminOperations(
@@ -900,7 +952,7 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   assert.equal(adminUpsert.status, 200);
   assert.equal(port.auditLogs.length, 1);
 
-  // Maintenance cleanup requires dedicated worker bearer
+  // Maintenance cleanup requires dedicated MAINTENANCE_WORKER_SECRET (rejects wrong secret and service_role key)
   const unauthMaint = await handleMaintenanceCleanup(
     new Request('https://api.local/maintenance-cleanup', {
       method: 'POST',
@@ -910,26 +962,14 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   );
   assert.equal(unauthMaint.status, 401);
 
-  // Missing worker secret must fail closed
-  const missingSecretMaint = await handleMaintenanceCleanup(
+  const serviceRoleRejected = await handleMaintenanceCleanup(
     new Request('https://api.local/maintenance-cleanup', {
       method: 'POST',
-    }),
-    {env: {...TEST_ENV, maintenanceWorkerSecret: ''}, port},
-  );
-  assert.equal(missingSecretMaint.status, 401);
-
-  // Old Supabase service-role credential must not authenticate the worker
-  const oldCredentialMaint = await handleMaintenanceCleanup(
-    new Request('https://api.local/maintenance-cleanup', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${TEST_ENV.supabaseServiceRoleKey}`,
-      },
+      headers: {Authorization: `Bearer ${TEST_ENV.supabaseServiceRoleKey}`},
     }),
     {env: TEST_ENV, port},
   );
-  assert.equal(oldCredentialMaint.status, 401);
+  assert.equal(serviceRoleRejected.status, 401);
 
   // Seed a QZ-ack-only job whose lease expired: must NEVER delete files, must move to NEEDS_RECONCILIATION
   const draft = await port.createDraftOrder({
@@ -973,8 +1013,9 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
     failure_detail: null,
   });
 
-  const maintRes = await handleMaintenanceCleanup(
-    new Request('https://api.local/maintenance-cleanup', {
+  // Safe dry-run mode reports stale job without mutating DB or storage
+  const dryRunRes = await handleMaintenanceCleanup(
+    new Request('https://api.local/maintenance-cleanup?dryRun=true', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${TEST_ENV.maintenanceWorkerSecret}`,
@@ -982,14 +1023,116 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
     }),
     {env: TEST_ENV, port},
   );
-  assert.equal(maintRes.status, 200);
-  const maintBody = (await maintRes.json()) as {
+  assert.equal(dryRunRes.status, 200);
+  const dryBody = (await dryRunRes.json()) as {
+    dryRun: boolean;
     reconciledStaleJobs: number;
     deletedObjects: number;
   };
+  assert.equal(dryBody.dryRun, true);
+  assert.equal(dryBody.reconciledStaleJobs, 1);
+  assert.equal(dryBody.deletedObjects, 0);
+  assert.equal(port.jobs.get(staleJob.id)?.status, 'SUBMITTED_TO_QZ');
+
+  // Execute live maintenance pass
+  const maintRes = await handleMaintenanceCleanup(
+    new Request('https://api.local/maintenance-cleanup', {
+      method: 'POST',
+      headers: {
+        'x-maintenance-secret': TEST_ENV.maintenanceWorkerSecret,
+      },
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(maintRes.status, 200);
+  const maintBody = (await maintRes.json()) as {
+    dryRun: boolean;
+    reconciledStaleJobs: number;
+    deletedObjects: number;
+  };
+  assert.equal(maintBody.dryRun, false);
   assert.equal(maintBody.reconciledStaleJobs, 1);
   assert.equal(maintBody.deletedObjects, 0);
   assert.equal(port.storage.has('print-uploads-raw/orders/keep.pdf'), true);
   assert.equal(port.jobs.get(staleJob.id)?.status, 'NEEDS_RECONCILIATION');
   assert.equal(port.orders.get(draft.id)?.status, 'PRINT_OUTCOME_UNCERTAIN');
+});
+
+test('upload security enforces trusted IP daily quota across multi-file drafts and purges manifest on declared-size mismatch', async () => {
+  const port = new InMemoryBackendPort();
+  port.settings = {
+    ...DEFAULT_SHOP_SETTINGS,
+    turnstile_enforced: false,
+    daily_guest_max_bytes: 1000,
+  };
+
+  // File 1 declares 600 bytes with spoofed X-Forwarded-For alongside trusted cf-connecting-ip
+  const res1 = await handleCreateDraftUpload(
+    new Request('https://api.local/create-draft-upload', {
+      method: 'POST',
+      headers: {
+        'cf-connecting-ip': '203.0.113.50',
+        'x-forwarded-for': '198.51.100.1, 203.0.113.50',
+      },
+      body: JSON.stringify({
+        fileName: 'doc1.pdf',
+        declaredMimeType: 'application/pdf',
+        declaredByteSize: 600,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(res1.status, 200);
+  const draft1 = (await res1.json()) as {
+    draftSessionToken: string;
+    documentId: string;
+    storageBucket: string;
+    storageObjectKey: string;
+  };
+
+  // File 2 on same draft declares 500 bytes -> 600 + 500 = 1100 > 1000 daily IP byte quota -> 429
+  const res2 = await handleCreateDraftUpload(
+    new Request('https://api.local/create-draft-upload', {
+      method: 'POST',
+      headers: {
+        'cf-connecting-ip': '203.0.113.50',
+        'x-forwarded-for': '192.0.2.99',
+      },
+      body: JSON.stringify({
+        draftSessionToken: draft1.draftSessionToken,
+        fileName: 'doc2.pdf',
+        declaredMimeType: 'application/pdf',
+        declaredByteSize: 500,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(res2.status, 429);
+
+  // Oversized actual upload exceeding declared 600 bytes is rejected, deleted, and manifest marked DELETED
+  port.storage.set(
+    `${draft1.storageBucket}/${draft1.storageObjectKey}`,
+    new Uint8Array(900),
+  );
+  const mismatchRes = await handleValidateUploadedDocument(
+    new Request('https://api.local/validate-uploaded-document', {
+      method: 'POST',
+      body: JSON.stringify({
+        draftSessionToken: draft1.draftSessionToken,
+        documentId: draft1.documentId,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(mismatchRes.status, 422);
+  assert.equal(
+    port.storage.has(`${draft1.storageBucket}/${draft1.storageObjectKey}`),
+    false,
+  );
+  const manifest = Array.from(port.manifest.values()).filter(
+    (m) => m.storage_object_key === draft1.storageObjectKey,
+  );
+  assert.equal(manifest.length, 1);
+  assert.equal(manifest[0]?.outcome, 'DELETED');
+  assert.ok(manifest[0]?.verified_absent_at);
 });

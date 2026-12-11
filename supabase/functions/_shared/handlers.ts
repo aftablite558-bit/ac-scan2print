@@ -23,6 +23,7 @@ import {
   constantTimeEquals,
   generateHighEntropyToken,
   generateOrderReference,
+  resolveTrustedClientIp,
   sha256Hex,
   verifyFirebaseAdminJwt,
   verifyTurnstileServerToken,
@@ -204,6 +205,11 @@ export interface BackendPort {
     bucket: string,
     objectKey: string,
   ): Promise<boolean>;
+  scanDocumentForMalware?(
+    bucket: string,
+    objectKey: string,
+    bytes: Uint8Array,
+  ): Promise<'CLEAN' | 'INFECTED' | 'NOT_SCANNED'>;
 }
 
 export interface HandlerDeps {
@@ -349,23 +355,34 @@ export async function handleCreateDraftUpload(
 
   const now = deps.now ? deps.now() : new Date();
   const windowDate = now.toISOString().slice(0, 10);
-  const clientIp =
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
+  const clientIp = resolveTrustedClientIp(req);
 
   // Existing draft session or fresh draft verified by Cloudflare Turnstile
   let order: OrderRecord | null = null;
   let plainDraftToken = body.draftSessionToken?.trim() ?? '';
 
+  const EDITABLE_DRAFT_STATES = new Set([
+    'DRAFT',
+    'VALIDATING',
+    'READY_TO_SUBMIT',
+    'QUOTED',
+    'VALIDATION_FAILED',
+  ]);
+
   if (plainDraftToken) {
     const draftHash = await sha256Hex(plainDraftToken);
     order = await deps.port.getOrderByDraftSessionHash(draftHash);
-    if (!order || isDraftExpired(order.draft_expires_at, now)) {
+    if (
+      !order ||
+      !EDITABLE_DRAFT_STATES.has(order.status) ||
+      isDraftExpired(order.draft_expires_at, now)
+    ) {
       return errorResponse(
         req,
         deps.env,
         401,
         'DRAFT_EXPIRED_OR_INVALID',
-        'Draft session is invalid or expired. Please start a new upload.',
+        'Draft session is invalid, already submitted, or expired. Please start a new upload.',
       );
     }
   } else {
@@ -402,7 +419,9 @@ export async function handleCreateDraftUpload(
   }
 
   const subjectHash = await sha256Hex(
-    `${clientIp}:${plainDraftToken || 'new-guest'}`,
+    clientIp !== 'unknown'
+      ? `ip:${clientIp}`
+      : `draft:${plainDraftToken || 'new-guest'}`,
   );
   const quotaWindow = await deps.port.getGuestRateLimitWindow(
     subjectHash,
@@ -563,7 +582,6 @@ export async function handleValidateUploadedDocument(
   const body = await parseJsonBody<{
     draftSessionToken?: string;
     documentId?: string;
-    malwareScanOutcome?: 'CLEAN' | 'INFECTED';
   }>(req);
 
   if (!body?.draftSessionToken || !body.documentId) {
@@ -576,6 +594,8 @@ export async function handleValidateUploadedDocument(
     );
   }
 
+  const now = deps.now ? deps.now() : new Date();
+  const nowIso = now.toISOString();
   const draftHash = await sha256Hex(body.draftSessionToken.trim());
   const order = await deps.port.getOrderByDraftSessionHash(draftHash);
   if (!order) {
@@ -585,6 +605,26 @@ export async function handleValidateUploadedDocument(
       401,
       'UNAUTHORIZED_DRAFT',
       'Invalid draft session.',
+    );
+  }
+
+  const EDITABLE_DRAFT_STATES = new Set([
+    'DRAFT',
+    'VALIDATING',
+    'READY_TO_SUBMIT',
+    'QUOTED',
+    'VALIDATION_FAILED',
+  ]);
+  if (
+    !EDITABLE_DRAFT_STATES.has(order.status) ||
+    isDraftExpired(order.draft_expires_at, now)
+  ) {
+    return errorResponse(
+      req,
+      deps.env,
+      409,
+      'DRAFT_LOCKED_OR_EXPIRED',
+      'Draft order has expired or has already been submitted.',
     );
   }
 
@@ -599,26 +639,60 @@ export async function handleValidateUploadedDocument(
     );
   }
 
-  const settings = await deps.port.getShopSettings();
-  const fileBytes = await deps.port.downloadPrivateObject(
-    doc.storage_bucket,
-    doc.storage_object_key,
-  );
-
-  if (body.malwareScanOutcome === 'INFECTED') {
+  const purgeRejectedDocument = async (reasonCode: string) => {
     await deps.port.deletePrivateObject(
       doc.storage_bucket,
       doc.storage_object_key,
     );
+    const absent = await deps.port.verifyPrivateObjectAbsent(
+      doc.storage_bucket,
+      doc.storage_object_key,
+    );
+    const manifestItems = await deps.port.listDeletionManifestByOrder(order.id);
+    const matchingManifest = manifestItems.find(
+      (item) =>
+        item.storage_bucket === doc.storage_bucket &&
+        item.storage_object_key === doc.storage_object_key,
+    );
+    if (matchingManifest && absent) {
+      await deps.port.updateDeletionManifestItem(matchingManifest.id, {
+        outcome: 'DELETED',
+        deleted_at: nowIso,
+        verified_absent_at: nowIso,
+        last_error_category: reasonCode,
+      });
+    }
+  };
+
+  const settings = await deps.port.getShopSettings();
+  let fileBytes: Uint8Array;
+  try {
+    fileBytes = await deps.port.downloadPrivateObject(
+      doc.storage_bucket,
+      doc.storage_object_key,
+    );
+  } catch {
+    return errorResponse(
+      req,
+      deps.env,
+      404,
+      'UPLOADED_OBJECT_MISSING',
+      'Uploaded document object could not be found in private storage.',
+    );
+  }
+
+  if (fileBytes.byteLength > doc.byte_size) {
+    await purgeRejectedDocument('ACTUAL_SIZE_EXCEEDS_DECLARED');
     const failedDoc = await deps.port.updateOrderDocument(doc.id, {
       processing_status: 'VALIDATION_FAILED',
-      malware_scan_status: 'INFECTED',
-      validation_error_code: 'MALWARE_DETECTED',
+      malware_scan_status: 'NOT_SCANNED',
+      validation_error_code: 'SIZE_MISMATCH_EXCEEDS_DECLARED',
       validation_error_message:
-        'Security scan rejected this file. It has been removed.',
+        'Uploaded file size exceeded the declared quota allocation and has been removed.',
     });
     return jsonResponse(req, deps.env, 422, {
       valid: false,
+      malwareScanEngineConfigured: Boolean(deps.port.scanDocumentForMalware),
       document: failedDoc,
     });
   }
@@ -630,18 +704,16 @@ export async function handleValidateUploadedDocument(
   );
 
   if (!inspection.valid) {
-    await deps.port.deletePrivateObject(
-      doc.storage_bucket,
-      doc.storage_object_key,
-    );
+    await purgeRejectedDocument(inspection.errorCode ?? 'VALIDATION_FAILED');
     const failedDoc = await deps.port.updateOrderDocument(doc.id, {
       processing_status: 'VALIDATION_FAILED',
-      malware_scan_status: 'CLEAN',
+      malware_scan_status: 'NOT_SCANNED',
       validation_error_code: inspection.errorCode,
       validation_error_message: inspection.errorMessage,
     });
     return jsonResponse(req, deps.env, 422, {
       valid: false,
+      malwareScanEngineConfigured: Boolean(deps.port.scanDocumentForMalware),
       document: failedDoc,
     });
   }
@@ -660,18 +732,44 @@ export async function handleValidateUploadedDocument(
   );
 
   if (!agg.allowed) {
-    await deps.port.deletePrivateObject(
-      doc.storage_bucket,
-      doc.storage_object_key,
-    );
+    await purgeRejectedDocument(agg.errorCode ?? 'ORDER_LIMIT_EXCEEDED');
     const failedDoc = await deps.port.updateOrderDocument(doc.id, {
       processing_status: 'VALIDATION_FAILED',
-      malware_scan_status: 'CLEAN',
+      malware_scan_status: 'NOT_SCANNED',
       validation_error_code: agg.errorCode,
       validation_error_message: agg.errorMessage,
     });
     return jsonResponse(req, deps.env, 422, {
       valid: false,
+      malwareScanEngineConfigured: Boolean(deps.port.scanDocumentForMalware),
+      document: failedDoc,
+    });
+  }
+
+  // Server-side malware scanning only (NEVER trust client self-attestation;
+  // never falsely mark unscanned files CLEAN).
+  const scannerConfigured = Boolean(deps.port.scanDocumentForMalware);
+  const malwareScanOutcome: 'CLEAN' | 'INFECTED' | 'NOT_SCANNED' = deps.port
+    .scanDocumentForMalware
+    ? await deps.port.scanDocumentForMalware(
+        doc.storage_bucket,
+        doc.storage_object_key,
+        fileBytes,
+      )
+    : 'NOT_SCANNED';
+
+  if (malwareScanOutcome === 'INFECTED') {
+    await purgeRejectedDocument('MALWARE_DETECTED');
+    const failedDoc = await deps.port.updateOrderDocument(doc.id, {
+      processing_status: 'VALIDATION_FAILED',
+      malware_scan_status: 'INFECTED',
+      validation_error_code: 'MALWARE_DETECTED',
+      validation_error_message:
+        'Security scan rejected this file. It has been removed.',
+    });
+    return jsonResponse(req, deps.env, 422, {
+      valid: false,
+      malwareScanEngineConfigured: scannerConfigured,
       document: failedDoc,
     });
   }
@@ -689,7 +787,7 @@ export async function handleValidateUploadedDocument(
     sha256_checksum: sha256,
     page_count: inspection.pageCount,
     processing_status: 'VALID',
-    malware_scan_status: 'CLEAN',
+    malware_scan_status: malwareScanOutcome,
     validation_error_code: null,
     validation_error_message: null,
   });
@@ -704,6 +802,7 @@ export async function handleValidateUploadedDocument(
 
   return jsonResponse(req, deps.env, 200, {
     valid: true,
+    malwareScanEngineConfigured: scannerConfigured,
     document: validDoc,
   });
 }
@@ -745,6 +844,7 @@ export async function handleCalculateQuote(
     );
   }
 
+  const now = deps.now ? deps.now() : new Date();
   const draftHash = await sha256Hex(body.draftSessionToken.trim());
   const order = await deps.port.getOrderByDraftSessionHash(draftHash);
   if (!order) {
@@ -754,6 +854,20 @@ export async function handleCalculateQuote(
       401,
       'UNAUTHORIZED_DRAFT',
       'Invalid draft session.',
+    );
+  }
+
+  const QUOTABLE_STATES = new Set(['DRAFT', 'READY_TO_SUBMIT', 'QUOTED']);
+  if (
+    !QUOTABLE_STATES.has(order.status) ||
+    isDraftExpired(order.draft_expires_at, now)
+  ) {
+    return errorResponse(
+      req,
+      deps.env,
+      409,
+      'DRAFT_LOCKED_OR_EXPIRED',
+      'Order draft has expired or has already been submitted and can no longer be re-quoted.',
     );
   }
 
@@ -770,7 +884,9 @@ export async function handleCalculateQuote(
     (d) =>
       (d.processing_status === 'VALID' ||
         d.processing_status === 'PRINT_READY') &&
-      d.malware_scan_status === 'CLEAN',
+      d.malware_scan_status !== 'INFECTED' &&
+      d.malware_scan_status !== 'FAILED' &&
+      d.malware_scan_status !== 'PENDING',
   );
   if (validDocs.length === 0) {
     return errorResponse(
@@ -783,7 +899,6 @@ export async function handleCalculateQuote(
   }
 
   const totalPages = validDocs.reduce((sum, d) => sum + d.page_count, 0);
-  const now = deps.now ? deps.now() : new Date();
   const pricingRule = findActivePricingRule(
     pricingRules,
     body.paperSize,
@@ -1391,7 +1506,7 @@ export async function handleAdminOperations(
 }
 
 // ----------------------------------------------------------------------------
-// 8. POST /maintenance-cleanup (Service Role Worker: Drafts, Leases, Purge & Retention)
+// 8. POST /maintenance-cleanup (Dedicated Worker Secret + Safe Dry-Run Mode)
 // ----------------------------------------------------------------------------
 export async function handleMaintenanceCleanup(
   req: Request,
@@ -1403,20 +1518,38 @@ export async function handleMaintenanceCleanup(
     return errorResponse(req, deps.env, 405, 'METHOD_NOT_ALLOWED', 'Use POST.');
   }
 
-  const authHeader = req.headers.get('authorization') ?? '';
-  const workerSecret = deps.env.maintenanceWorkerSecret;
-  if (
-    !workerSecret.trim() ||
-    !constantTimeEquals(authHeader, `Bearer ${workerSecret}`)
-  ) {
+  const expectedSecret = deps.env.maintenanceWorkerSecret?.trim() ?? '';
+  if (!expectedSecret) {
+    return errorResponse(
+      req,
+      deps.env,
+      500,
+      'WORKER_SECRET_NOT_CONFIGURED',
+      'Maintenance worker secret is not configured.',
+    );
+  }
+
+  const authHeader = req.headers.get('authorization')?.trim() ?? '';
+  const headerSecret = req.headers.get('x-maintenance-secret')?.trim() ?? '';
+  const expectedBearer = `Bearer ${expectedSecret}`;
+  const authorized =
+    constantTimeEquals(authHeader, expectedBearer) ||
+    constantTimeEquals(headerSecret, expectedSecret);
+
+  if (!authorized) {
     return errorResponse(
       req,
       deps.env,
       401,
       'UNAUTHORIZED_WORKER',
-      'Worker credentials required.',
+      'Valid maintenance worker secret is required.',
     );
   }
+
+  const url = new URL(req.url);
+  const body = await parseJsonBody<{dryRun?: boolean}>(req);
+  const dryRun =
+    url.searchParams.get('dryRun') === 'true' || body?.dryRun === true;
 
   const now = deps.now ? deps.now() : new Date();
   const nowIso = now.toISOString();
@@ -1424,19 +1557,21 @@ export async function handleMaintenanceCleanup(
 
   // 1. Expire abandoned DRAFT / VALIDATION_FAILED orders (> 2h) & schedule purge
   const expiredDrafts = await deps.port.listExpiredDraftOrders(nowIso);
-  for (const draft of expiredDrafts) {
-    await deps.port.updateOrder(draft.id, {
-      status: 'EXPIRED',
-      deletion_status: 'PENDING',
-    });
-    await deps.port.appendOrderStatusHistory({
-      order_id: draft.id,
-      from_status: draft.status,
-      to_status: 'EXPIRED',
-      actor_type: 'SYSTEM_WORKER',
-      actor_ref: 'maintenance-cleanup',
-      note: 'Abandoned draft expired past 2-hour window',
-    });
+  if (!dryRun) {
+    for (const draft of expiredDrafts) {
+      await deps.port.updateOrder(draft.id, {
+        status: 'EXPIRED',
+        deletion_status: 'PENDING',
+      });
+      await deps.port.appendOrderStatusHistory({
+        order_id: draft.id,
+        from_status: draft.status,
+        to_status: 'EXPIRED',
+        actor_type: 'SYSTEM_WORKER',
+        actor_ref: 'maintenance-cleanup',
+        note: 'Abandoned draft expired past 2-hour window',
+      });
+    }
   }
 
   // 2. Stuck-job lease monitor (> 5m) -> NEEDS_RECONCILIATION with ZERO auto-retries
@@ -1446,22 +1581,24 @@ export async function handleMaintenanceCleanup(
     if (!isJobLeaseExpired(job.lease_expires_at, now)) {
       continue;
     }
-    await deps.port.updatePrintJob(job.id, {
-      status: 'NEEDS_RECONCILIATION',
-      failure_category: 'LEASE_TIMEOUT',
-      failure_detail: 'Lease expired without verified physical completion',
-    });
-    await deps.port.updateOrder(job.order_id, {
-      status: 'PRINT_OUTCOME_UNCERTAIN',
-    });
-    await deps.port.createAdminNotification({
-      severity: 'WARNING',
-      category: 'PRINT_OUTCOME_UNCERTAIN',
-      title: 'Stuck print job requires reconciliation',
-      message:
-        'A print job exceeded its 5-minute lease timeout. Check physical printer output; auto-retry and deletion are blocked.',
-      order_id: job.order_id,
-    });
+    if (!dryRun) {
+      await deps.port.updatePrintJob(job.id, {
+        status: 'NEEDS_RECONCILIATION',
+        failure_category: 'LEASE_TIMEOUT',
+        failure_detail: 'Lease expired without verified physical completion',
+      });
+      await deps.port.updateOrder(job.order_id, {
+        status: 'PRINT_OUTCOME_UNCERTAIN',
+      });
+      await deps.port.createAdminNotification({
+        severity: 'WARNING',
+        category: 'PRINT_OUTCOME_UNCERTAIN',
+        title: 'Stuck print job requires reconciliation',
+        message:
+          'A print job exceeded its 5-minute lease timeout. Check physical printer output; auto-retry and deletion are blocked.',
+        order_id: job.order_id,
+      });
+    }
     reconciledCount += 1;
   }
 
@@ -1492,6 +1629,11 @@ export async function handleMaintenanceCleanup(
       if (!anyConfirmed) {
         continue;
       }
+    }
+
+    if (dryRun) {
+      deletedCount += 1;
+      continue;
     }
 
     try {
@@ -1545,14 +1687,16 @@ export async function handleMaintenanceCleanup(
   for (const order of pendingPurgeOrders) {
     const manifest = await deps.port.listDeletionManifestByOrder(order.id);
     if (canFinalizeOrderPurge(order.status, manifest)) {
-      await deps.port.updateOrder(order.id, {
-        status:
-          order.status === 'CANCELLED' || order.status === 'EXPIRED'
-            ? order.status
-            : 'COMPLETED',
-        deletion_status: 'PURGED',
-        purged_at: nowIso,
-      });
+      if (!dryRun) {
+        await deps.port.updateOrder(order.id, {
+          status:
+            order.status === 'CANCELLED' || order.status === 'EXPIRED'
+              ? order.status
+              : 'COMPLETED',
+          deletion_status: 'PURGED',
+          purged_at: nowIso,
+        });
+      }
       finalizedOrders += 1;
     }
   }
@@ -1560,20 +1704,25 @@ export async function handleMaintenanceCleanup(
   // 5. Flag 48h unresolved PRINT_FAILED / PRINT_OUTCOME_UNCERTAIN orders for Admin escalation (no blind purge)
   const expiredUnresolved =
     await deps.port.listUnresolvedExpiredRetentionOrders(nowIso);
-  for (const order of expiredUnresolved) {
-    await deps.port.createAdminNotification({
-      severity: 'CRITICAL',
-      category: 'RETENTION_DEADLINE_EXPIRED',
-      title: 'Unresolved order exceeded 48h retention deadline',
-      message:
-        'Order has exceeded the 48-hour failed/uncertain retention deadline and requires Admin cancellation or resolution.',
-      order_id: order.id,
-    });
+  if (!dryRun) {
+    for (const order of expiredUnresolved) {
+      await deps.port.createAdminNotification({
+        severity: 'CRITICAL',
+        category: 'RETENTION_DEADLINE_EXPIRED',
+        title: 'Unresolved order exceeded 48h retention deadline',
+        message:
+          'Order has exceeded the 48-hour failed/uncertain retention deadline and requires Admin cancellation or resolution.',
+        order_id: order.id,
+      });
+    }
   }
 
-  const purgedAuditMetadata = await deps.port.purgeExpiredAuditMetadata(nowIso);
+  const purgedAuditMetadata = dryRun
+    ? 0
+    : await deps.port.purgeExpiredAuditMetadata(nowIso);
 
   return jsonResponse(req, deps.env, 200, {
+    dryRun,
     expiredDrafts: expiredDrafts.length,
     reconciledStaleJobs: reconciledCount,
     deletedObjects: deletedCount,

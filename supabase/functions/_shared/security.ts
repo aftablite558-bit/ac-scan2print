@@ -52,6 +52,35 @@ export function constantTimeEquals(a: string, b: string): boolean {
   return mismatch === 0;
 }
 
+const IPV4_OR_IPV6_PATTERN = /^[0-9a-fA-F:.]{3,45}$/;
+
+export function resolveTrustedClientIp(req: Request): string {
+  const candidates = [
+    req.headers.get('cf-connecting-ip'),
+    req.headers.get('x-real-ip'),
+  ];
+
+  const forwardedFor = req.headers.get('x-forwarded-for');
+  if (forwardedFor) {
+    const parts = forwardedFor
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      candidates.push(parts[parts.length - 1] ?? null);
+    }
+  }
+
+  for (const candidate of candidates) {
+    const cleaned = candidate?.trim();
+    if (cleaned && IPV4_OR_IPV6_PATTERN.test(cleaned)) {
+      return cleaned;
+    }
+  }
+
+  return 'unknown';
+}
+
 export interface TurnstileVerificationResult {
   success: boolean;
   errorCodes: string[];
@@ -173,9 +202,17 @@ export async function verifyFirebaseAdminJwt(
     return {ok: false, status: 401, error: 'Unsupported token algorithm.'};
   }
 
-  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  if (!expectedProjectId || !expectedProjectId.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Firebase project configuration is missing on server.',
+    };
+  }
+
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId.trim()}`;
   if (
-    claims.aud !== expectedProjectId ||
+    claims.aud !== expectedProjectId.trim() ||
     claims.iss !== expectedIssuer ||
     !claims.sub ||
     typeof claims.exp !== 'number' ||
@@ -251,8 +288,8 @@ export async function verifyFirebaseAdminJwt(
   if (claims.email_verified !== true) {
     return {
       ok: false,
-      status: 401,
-      error: 'Firebase email address is not verified.',
+      status: 403,
+      error: 'Forbidden: verified Firebase email is required for Super Admin.',
     };
   }
 
@@ -277,7 +314,7 @@ export async function verifyFirebaseAdminJwt(
     claims: {
       uid: claims.sub,
       email: claims.email ?? activeSuperAdmin.email,
-      emailVerified: Boolean(claims.email_verified),
+      emailVerified: true,
       aud: claims.aud,
       iss: claims.iss,
       exp: claims.exp,
@@ -378,6 +415,7 @@ export function buildCustomerOrderStatusDTO(
       extension: d.extension,
       pageCount: d.page_count,
       processingStatus: d.processing_status,
+      malwareScanStatus: d.malware_scan_status,
     })),
     timeline: timeline.map((entry) => ({
       status: entry.to_status,
