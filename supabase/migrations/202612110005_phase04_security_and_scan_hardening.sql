@@ -11,13 +11,23 @@ ALTER TABLE public.order_documents
   ADD CONSTRAINT order_documents_malware_scan_status_check
   CHECK (malware_scan_status IN ('PENDING', 'NOT_SCANNED', 'CLEAN', 'INFECTED', 'FAILED'));
 
--- 2. Explicit server-side toggle for requiring malware scanner clearance (secure-by-default TRUE)
+-- 2. Explicit server-side toggle for requiring malware scanner clearance
+--    Owner Final Policy: NO antivirus engine (ClamAV/API) in Phase 04; default FALSE,
+--    while keeping truthful 'NOT_SCANNED' status on unscanned documents.
 ALTER TABLE public.shop_settings
-  ADD COLUMN IF NOT EXISTS require_malware_scan BOOLEAN NOT NULL DEFAULT TRUE;
+  ADD COLUMN IF NOT EXISTS require_malware_scan BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.shop_settings
+  ALTER COLUMN require_malware_scan SET DEFAULT FALSE;
+
+UPDATE public.shop_settings
+SET require_malware_scan = FALSE
+WHERE id = TRUE;
 
 -- 3. Harden atomic order submission RPC:
 --    - Require matching order_id for idempotency reuse (prevent cross-order key collision)
---    - Never accept unscanned documents when require_malware_scan = TRUE
+--    - Commit EXPIRED + deletion_status = 'PENDING' + order_status_history cleanly when draft expired (never roll back with RAISE EXCEPTION)
+--    - Allow 'NOT_SCANNED' when require_malware_scan = FALSE while always rejecting PENDING/INFECTED/FAILED
 CREATE OR REPLACE FUNCTION public.submit_print_order_tx(
   p_order_id UUID,
   p_idempotency_key TEXT,
@@ -87,13 +97,46 @@ BEGIN
     RAISE EXCEPTION 'Order % not found', p_order_id;
   END IF;
 
+  IF v_existing.status = 'EXPIRED' THEN
+    RETURN QUERY SELECT
+      p_order_id,
+      v_existing.order_ref,
+      'EXPIRED'::public.order_status,
+      NULL::INTEGER,
+      FALSE;
+    RETURN;
+  END IF;
+
   IF v_existing.status NOT IN ('DRAFT', 'READY_TO_SUBMIT', 'QUOTED') THEN
     RAISE EXCEPTION 'Order % cannot be submitted from status %', p_order_id, v_existing.status;
   END IF;
 
   IF v_existing.draft_expires_at < NOW() THEN
-    UPDATE public.print_orders SET status = 'EXPIRED' WHERE id = p_order_id;
-    RAISE EXCEPTION 'Draft % has expired', p_order_id;
+    -- Persist EXPIRED state cleanly and return without RAISE EXCEPTION so PostgreSQL commits the change
+    UPDATE public.print_orders
+    SET
+      status = 'EXPIRED',
+      deletion_status = CASE WHEN deletion_status = 'NOT_READY' THEN 'PENDING'::public.deletion_status ELSE deletion_status END
+    WHERE id = p_order_id;
+
+    INSERT INTO public.order_status_history (
+      order_id, from_status, to_status, actor_type, actor_ref, note
+    ) VALUES (
+      p_order_id,
+      v_existing.status,
+      'EXPIRED',
+      'SYSTEM_WORKER',
+      v_existing.order_ref,
+      'Draft expired prior to submission; locked and queued for purge'
+    );
+
+    RETURN QUERY SELECT
+      p_order_id,
+      v_existing.order_ref,
+      'EXPIRED'::public.order_status,
+      NULL::INTEGER,
+      FALSE;
+    RETURN;
   END IF;
 
   SELECT * INTO v_settings FROM public.shop_settings WHERE id = TRUE;
@@ -277,3 +320,6 @@ BEGIN
     FALSE;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.submit_print_order_tx(UUID, TEXT, TEXT, TEXT, TEXT, public.print_color_mode, public.print_side_mode, INTEGER, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.submit_print_order_tx(UUID, TEXT, TEXT, TEXT, TEXT, public.print_color_mode, public.print_side_mode, INTEGER, TEXT, TEXT) TO service_role;

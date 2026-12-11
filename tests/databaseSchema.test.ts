@@ -166,6 +166,31 @@ test('database RPC functions enforce exact-paise duplex math and service_role-on
     'utf8',
   );
   assert.ok(hardeningSql.includes("'NOT_SCANNED'"));
-  assert.ok(hardeningSql.includes('require_malware_scan'));
+  assert.ok(
+    hardeningSql.includes(
+      'require_malware_scan BOOLEAN NOT NULL DEFAULT FALSE',
+    ),
+  );
+  assert.ok(hardeningSql.includes('SET require_malware_scan = FALSE'));
   assert.ok(hardeningSql.includes('v_existing.id <> p_order_id'));
+  assert.ok(hardeningSql.includes("'EXPIRED'::public.order_status"));
+  const expiredBranch = hardeningSql.match(
+    /IF v_existing\.draft_expires_at < NOW\(\) THEN[\s\S]*?\n\s*END IF;/,
+  )?.[0];
+  assert.ok(
+    expiredBranch,
+    'Expected draft_expires_at expiration branch in 0005',
+  );
+  const expiredCodeOnly = expiredBranch.replace(/--.*$/gm, '');
+  assert.equal(
+    expiredCodeOnly.includes('RAISE EXCEPTION'),
+    false,
+    'Expired draft branch must commit EXPIRED state instead of rolling back via RAISE EXCEPTION',
+  );
+  assert.ok(expiredBranch.includes('INSERT INTO public.order_status_history'));
+  assert.ok(
+    hardeningSql.includes(
+      'GRANT EXECUTE ON FUNCTION public.submit_print_order_tx(UUID, TEXT, TEXT, TEXT, TEXT, public.print_color_mode, public.print_side_mode, INTEGER, TEXT, TEXT) TO service_role',
+    ),
+  );
 });

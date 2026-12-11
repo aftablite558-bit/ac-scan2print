@@ -22,7 +22,7 @@
 ## 2. Server-Side Upload Limits & Validation Pipeline (`P1-DEC-05`)
 
 - Allowed formats locked: **PDF, JPG, PNG** (`%PDF-`, `FF D8 FF`, `89 50 4E 47` magic bytes verified server-side; spoofed extensions and MIME mismatches rejected and deleted immediately).
-- Encrypted / password-protected PDFs (`/Encrypt` marker) and truncated/corrupt PDFs are rejected with plain-language error codes and purged from `print-uploads-raw`.
+- **Encrypted / Password-Protected PDFs:** Detected and unlocked locally in the customer's browser via PDF.js (`src/lib/pdfProcessor.ts`); only the clean unencrypted PDF bytes (zero `/Encrypt` marker) are uploaded over HTTPS to `print-uploads-raw`, and passwords are never persisted or transmitted. Any direct/unprocessed raw `/Encrypt` PDF or truncated/corrupt PDF reaching the backend is rejected and purged immediately from `print-uploads-raw`.
 - Limits enforced across both database check constraints and Edge Functions:
   - **5 files/order** max
   - **15 MB/file** max

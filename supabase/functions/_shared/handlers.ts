@@ -803,6 +803,8 @@ export async function handleValidateUploadedDocument(
   return jsonResponse(req, deps.env, 200, {
     valid: true,
     malwareScanEngineConfigured: scannerConfigured,
+    malwareScanRequired: settings.require_malware_scan,
+    malwareScanPolicy: scannerConfigured ? malwareScanOutcome : 'NOT_SCANNED',
     document: validDoc,
   });
 }
@@ -884,9 +886,10 @@ export async function handleCalculateQuote(
     (d) =>
       (d.processing_status === 'VALID' ||
         d.processing_status === 'PRINT_READY') &&
-      d.malware_scan_status !== 'INFECTED' &&
-      d.malware_scan_status !== 'FAILED' &&
-      d.malware_scan_status !== 'PENDING',
+      (settings.require_malware_scan
+        ? d.malware_scan_status === 'CLEAN'
+        : d.malware_scan_status === 'CLEAN' ||
+          d.malware_scan_status === 'NOT_SCANNED'),
   );
   if (validDocs.length === 0) {
     return errorResponse(
@@ -1040,6 +1043,16 @@ export async function handleSubmitPrintOrder(
       customerName: body.customerName?.trim() || null,
       customerPhone: body.customerPhone?.trim() || null,
     });
+
+    if (result.order.status === 'EXPIRED') {
+      return errorResponse(
+        req,
+        deps.env,
+        410,
+        'DRAFT_EXPIRED',
+        'Draft order has expired and cannot be submitted. Please start a new upload.',
+      );
+    }
 
     return jsonResponse(req, deps.env, 200, {
       orderRef: result.order.order_ref,

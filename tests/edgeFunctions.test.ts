@@ -278,10 +278,34 @@ class InMemoryBackendPort implements BackendPort {
       input.idempotencyKey,
     );
     if (existingByIdem) {
+      if (existingByIdem.id !== input.orderId) {
+        throw new Error('Idempotency key belongs to another order');
+      }
       return {order: existingByIdem, alreadySubmitted: true};
     }
     const order = await this.getOrderById(input.orderId);
     if (!order) throw new Error('Order not found');
+    if (order.status === 'EXPIRED') {
+      return {order, alreadySubmitted: false};
+    }
+    if (new Date(order.draft_expires_at).getTime() < Date.now()) {
+      const expired = await this.updateOrder(order.id, {
+        status: 'EXPIRED',
+        deletion_status:
+          order.deletion_status === 'NOT_READY'
+            ? 'PENDING'
+            : order.deletion_status,
+      });
+      await this.appendOrderStatusHistory({
+        order_id: order.id,
+        from_status: order.status,
+        to_status: 'EXPIRED',
+        actor_type: 'SYSTEM_WORKER',
+        actor_ref: order.order_ref,
+        note: 'Draft expired prior to submission; locked and queued for purge',
+      });
+      return {order: expired, alreadySubmitted: false};
+    }
     const docs = (await this.listOrderDocuments(order.id)).filter(
       (d) =>
         d.processing_status === 'VALID' &&
@@ -654,7 +678,7 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, malware
     pdfBytes,
   );
 
-  // 4. Without a configured AV scanner, file MUST be marked NOT_SCANNED (never CLEAN)
+  // 4. Under Final No-AV Policy: client self-attestation is ignored; file stays truthfully NOT_SCANNED
   const wrongDraftVal = await handleValidateUploadedDocument(
     new Request('https://api.local/validate-uploaded-document', {
       method: 'POST',
@@ -681,18 +705,23 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, malware
   assert.equal(unscannedRes.status, 200);
   const unscannedBody = (await unscannedRes.json()) as {
     malwareScanEngineConfigured: boolean;
+    malwareScanRequired: boolean;
+    malwareScanPolicy: string;
     document: {malware_scan_status: string};
   };
   assert.equal(unscannedBody.malwareScanEngineConfigured, false);
+  assert.equal(unscannedBody.malwareScanRequired, false);
+  assert.equal(unscannedBody.malwareScanPolicy, 'NOT_SCANNED');
   assert.equal(unscannedBody.document.malware_scan_status, 'NOT_SCANNED');
 
-  // Unscanned document must be blocked by secure-by-default submission gate
-  const blockedSubmit = await handleSubmitPrintOrder(
+  // When require_malware_scan = true override is temporarily enabled, unscanned docs must still be blocked
+  port.settings = {...port.settings, require_malware_scan: true};
+  const gatedSubmit = await handleSubmitPrintOrder(
     new Request('https://api.local/submit-print-order', {
       method: 'POST',
       body: JSON.stringify({
         draftSessionToken: draftBody.draftSessionToken,
-        idempotencyKey: 'idem-unscanned',
+        idempotencyKey: 'idem-blocked-if-gated',
         paperSize: 'A4',
         colorMode: 'BW',
         sideMode: 'DUPLEX',
@@ -701,27 +730,10 @@ test('end-to-end guest flow: Turnstile guard, private upload validation, malware
     }),
     {env: TEST_ENV, port},
   );
-  assert.equal(blockedSubmit.status, 422);
+  assert.equal(gatedSubmit.status, 422);
 
-  // When a genuine server-side scanner inspects & returns CLEAN, validation passes cleanly
-  port.scanDocumentForMalware = async () => 'CLEAN';
-  const validRes = await handleValidateUploadedDocument(
-    new Request('https://api.local/validate-uploaded-document', {
-      method: 'POST',
-      body: JSON.stringify({
-        draftSessionToken: draftBody.draftSessionToken,
-        documentId: draftBody.documentId,
-      }),
-    }),
-    {env: TEST_ENV, port},
-  );
-  assert.equal(validRes.status, 200);
-  const validBody = (await validRes.json()) as {
-    malwareScanEngineConfigured: boolean;
-    document: {malware_scan_status: string};
-  };
-  assert.equal(validBody.malwareScanEngineConfigured, true);
-  assert.equal(validBody.document.malware_scan_status, 'CLEAN');
+  // Restore owner final policy (require_malware_scan = false) so NOT_SCANNED submits cleanly without ClamAV
+  port.settings = {...port.settings, require_malware_scan: false};
 
   // 5. Server quote: 3 pages, 2 copies, Duplex @ 125 paise -> 500 paise
   const quoteRes = await handleCalculateQuote(
@@ -1135,4 +1147,87 @@ test('upload security enforces trusted IP daily quota across multi-file drafts a
   assert.equal(manifest.length, 1);
   assert.equal(manifest[0]?.outcome, 'DELETED');
   assert.ok(manifest[0]?.verified_absent_at);
+});
+
+test('submitting an expired draft commits EXPIRED + deletion_status PENDING without rollback and rejects cross-order idempotency keys', async () => {
+  const port = new InMemoryBackendPort();
+  port.settings = {...DEFAULT_SHOP_SETTINGS, turnstile_enforced: false};
+
+  const draftRes = await handleCreateDraftUpload(
+    new Request('https://api.local/create-draft-upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        fileName: 'expired-draft.pdf',
+        declaredMimeType: 'application/pdf',
+        declaredByteSize: 256,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(draftRes.status, 200);
+  const draft = (await draftRes.json()) as {
+    orderId: string;
+    draftSessionToken: string;
+    storageBucket: string;
+    storageObjectKey: string;
+  };
+  port.storage.set(
+    `${draft.storageBucket}/${draft.storageObjectKey}`,
+    new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
+  );
+
+  // Backdate draft expiration to simulate TTL expiry right before submission
+  await port.updateOrder(draft.orderId, {
+    draft_expires_at: '2020-01-01T00:00:00Z',
+  });
+
+  const submitExpiredRes = await handleSubmitPrintOrder(
+    new Request('https://api.local/submit-print-order', {
+      method: 'POST',
+      body: JSON.stringify({
+        draftSessionToken: draft.draftSessionToken,
+        idempotencyKey: 'idem-expired-1',
+        paperSize: 'A4',
+        colorMode: 'BW',
+        sideMode: 'SINGLE',
+        copies: 1,
+      }),
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(submitExpiredRes.status, 410);
+  const expiredBody = (await submitExpiredRes.json()) as {
+    error: {code: string};
+  };
+  assert.equal(expiredBody.error.code, 'DRAFT_EXPIRED');
+
+  // Verify EXPIRED persisted (NOT rolled back) & queued for cleanup purge
+  const persistedOrder = await port.getOrderById(draft.orderId);
+  assert.equal(persistedOrder?.status, 'EXPIRED');
+  assert.equal(persistedOrder?.deletion_status, 'PENDING');
+  const history = await port.listOrderStatusHistory(draft.orderId);
+  assert.equal(
+    history.some((h) => h.to_status === 'EXPIRED'),
+    true,
+  );
+
+  // Maintenance cleanup purges the expired draft storage artifact cleanly
+  const maintRes = await handleMaintenanceCleanup(
+    new Request('https://api.local/maintenance-cleanup', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${TEST_ENV.maintenanceWorkerSecret}`,
+      },
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(maintRes.status, 200);
+  assert.equal(
+    port.storage.has(`${draft.storageBucket}/${draft.storageObjectKey}`),
+    false,
+  );
+  assert.equal(
+    (await port.getOrderById(draft.orderId))?.deletion_status,
+    'PURGED',
+  );
 });

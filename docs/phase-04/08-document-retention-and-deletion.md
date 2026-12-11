@@ -14,10 +14,10 @@ Every customer-derived file or transient artifact created during an order is reg
 
 ## 2. Deletion Triggers & Hard Safeguards
 
-Active storage objects are purged by `maintenance-cleanup` (authenticated strictly by constant-time `SUPABASE_SERVICE_ROLE_KEY` verification) **only** under verified conditions:
+Active storage objects are purged by `maintenance-cleanup` (authenticated strictly by constant-time `MAINTENANCE_WORKER_SECRET` verification) **only** under verified conditions:
 
-1. **Rejected / Failed Validation (`validate-uploaded-document`):** Spoofed MIME/magic bytes, `/Encrypt` password-protected PDFs, oversized/corrupt files, or infected scan results trigger immediate object deletion from `print-uploads-raw`.
-2. **Abandoned Drafts (`2h`):** `DRAFT` or `VALIDATION_FAILED` orders past `draft_expires_at` (`draft_expiry_minutes = 120`) transition to `EXPIRED`, `deletion_status = 'PENDING'`, and are purged on the next cleanup sweep.
+1. **Rejected / Failed Validation (`validate-uploaded-document`):** Spoofed MIME/magic bytes, unprocessed `/Encrypt` PDFs (legitimate password-protected PDFs are decrypted locally in the browser and original encrypted buffers are cleared immediately), oversized/corrupt files, or infected scan results trigger immediate object deletion from `print-uploads-raw`.
+2. **Abandoned Drafts (`2h`):** `DRAFT`, `READY_TO_SUBMIT`, `QUOTED`, or `VALIDATION_FAILED` orders past `draft_expires_at` (`draft_expiry_minutes = 120`) commit `EXPIRED` + `deletion_status = 'PENDING'` (both via `submit_print_order_tx` and `maintenance-cleanup`) and are purged on cleanup.
 3. **Customer Pre-Dispatch Cancel (`CANCELLED`):** Transitioning a pre-claim order to `CANCELLED` marks `deletion_status = 'PENDING'` so its manifest items are purged immediately.
 4. **Confirmed Physical Print (`PRINT_COMPLETED`):** `maintenance-cleanup` refuses to delete active files unless at least one job satisfies `isPhysicalCompletionConfirmed(job)` (`qz_ack_only === false && physical_completion_verified === true && status === 'COMPLETED'`). Uncertain or timed-out jobs (`PRINT_OUTCOME_UNCERTAIN` / `NEEDS_RECONCILIATION`) are never auto-deleted.
 

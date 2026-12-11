@@ -1,3 +1,4 @@
+import {Suspense, lazy} from 'react';
 import {ArrowRight, Layers, ShieldCheck} from 'lucide-react';
 import {
   ADMIN_AUTH_ROUTE,
@@ -11,6 +12,12 @@ import {GlassButton} from '../components/ui/GlassButton';
 import {GlassSurface} from '../components/ui/GlassSurface';
 import {StatusBadge} from '../components/ui/StatusBadge';
 
+const EncryptedPdfUnlockWorkspace = lazy(() =>
+  import('../components/portal/EncryptedPdfUnlockWorkspace').then((mod) => ({
+    default: mod.EncryptedPdfUnlockWorkspace,
+  })),
+);
+
 export interface ShellPlaceholderPageProps {
   route: RouteDefinition;
 }
@@ -18,6 +25,7 @@ export interface ShellPlaceholderPageProps {
 export function ShellPlaceholderPage({route}: ShellPlaceholderPageProps) {
   const isHome = route.path === '/' && Boolean(route.requiresWebGLOptional);
   const isAdmin = route.group === 'admin' || route.group === 'admin-auth';
+  const isQuickPrintEntry = route.path === '/quick-print';
 
   if (isHome) {
     return (
@@ -194,6 +202,21 @@ export function ShellPlaceholderPage({route}: ShellPlaceholderPageProps) {
           </GlassButton>
         </div>
       </GlassSurface>
+
+      {isQuickPrintEntry ? (
+        <Suspense
+          fallback={
+            <GlassSurface
+              variant="frosted"
+              className="p-6 text-sm text-[#b9d0e2]"
+            >
+              Loading browser PDF processor…
+            </GlassSurface>
+          }
+        >
+          <EncryptedPdfUnlockWorkspace />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

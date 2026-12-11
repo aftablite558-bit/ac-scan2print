@@ -146,7 +146,7 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettingsConfig = {
   bridge_heartbeat_interval_seconds: 30,
   bridge_offline_threshold_seconds: 120,
   turnstile_enforced: true,
-  require_malware_scan: true,
+  require_malware_scan: false,
 };
 
 export interface PricingRuleRecord {
