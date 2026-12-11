@@ -1,0 +1,66 @@
+# AC Scan2Print — Supabase Project Configuration (Phase 04)
+# Authority: Architecture MD §2, §14, §19.3; Phase 01 P1-DEC-05, P1-DEC-09
+
+project_id = "ac-scan2print"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 15
+
+[storage]
+enabled = true
+file_size_limit = "15MiB"
+
+[storage.buckets.print-uploads-raw]
+public = false
+file_size_limit = "15MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png"]
+
+[storage.buckets.print-ready]
+public = false
+file_size_limit = "15MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png"]
+
+[storage.buckets.print-previews]
+public = false
+file_size_limit = "15MiB"
+allowed_mime_types = ["application/pdf", "image/jpeg", "image/png"]
+
+[auth]
+enabled = false
+site_url = "https://scan2print-ac.web.app"
+
+# Edge Functions authenticate callers via domain-appropriate server checks:
+# - Guest endpoints: Cloudflare Turnstile + high-entropy opaque draft/order tokens
+# - Admin endpoint: Firebase Auth ID token RS256 verification + admin_identities allowlist
+# - Maintenance endpoint: SUPABASE_SERVICE_ROLE_KEY bearer validation
+[functions.public-config]
+verify_jwt = false
+
+[functions.create-draft-upload]
+verify_jwt = false
+
+[functions.validate-uploaded-document]
+verify_jwt = false
+
+[functions.calculate-quote]
+verify_jwt = false
+
+[functions.submit-print-order]
+verify_jwt = false
+
+[functions.get-order-status]
+verify_jwt = false
+
+[functions.admin-operations]
+verify_jwt = false
+
+[functions.maintenance-cleanup]
+verify_jwt = false
