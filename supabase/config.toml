@@ -40,7 +40,7 @@ site_url = "https://scan2print-ac.web.app"
 # Edge Functions authenticate callers via domain-appropriate server checks:
 # - Guest endpoints: Cloudflare Turnstile + high-entropy opaque draft/order tokens
 # - Admin endpoint: Firebase Auth ID token RS256 verification + admin_identities allowlist
-# - Maintenance endpoint: SUPABASE_SERVICE_ROLE_KEY bearer validation
+# - Maintenance endpoint: dedicated MAINTENANCE_WORKER_SECRET bearer validation
 [functions.public-config]
 verify_jwt = false
 

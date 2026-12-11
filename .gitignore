@@ -13,3 +13,9 @@ coverage/
 *.key
 *.pfx
 *.p12
+
+# Supabase local temporary state
+supabase/.temp/
+
+# Local safety backups (never commit)
+*.bak

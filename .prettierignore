@@ -8,3 +8,5 @@ coverage/
 .aistudio/
 public/assets/aistudio/
 docs/
+
+supabase/.temp/

@@ -51,6 +51,7 @@ import {
 export interface BackendEnv {
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
+  maintenanceWorkerSecret: string;
   turnstileSecretKey: string;
   firebaseProjectId: string;
   allowedOrigins: string[];
@@ -1403,14 +1404,17 @@ export async function handleMaintenanceCleanup(
   }
 
   const authHeader = req.headers.get('authorization') ?? '';
-  const expectedBearer = `Bearer ${deps.env.supabaseServiceRoleKey}`;
-  if (!constantTimeEquals(authHeader, expectedBearer)) {
+  const workerSecret = deps.env.maintenanceWorkerSecret;
+  if (
+    !workerSecret.trim() ||
+    !constantTimeEquals(authHeader, `Bearer ${workerSecret}`)
+  ) {
     return errorResponse(
       req,
       deps.env,
       401,
       'UNAUTHORIZED_WORKER',
-      'Service role credentials required.',
+      'Worker credentials required.',
     );
   }
 

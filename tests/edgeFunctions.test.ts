@@ -42,6 +42,7 @@ function toBase64Url(bytes: Uint8Array): string {
 async function createTestFirebaseJwtAndJwks(claims: {
   sub: string;
   email: string;
+  email_verified: boolean;
   aud: string;
   iss: string;
   exp: number;
@@ -530,6 +531,7 @@ class InMemoryBackendPort implements BackendPort {
 const TEST_ENV: BackendEnv = {
   supabaseUrl: 'https://test.supabase.co',
   supabaseServiceRoleKey: 'service-role-test-secret',
+  maintenanceWorkerSecret: 'maintenance-worker-test-secret',
   turnstileSecretKey: 'turnstile-test-secret',
   firebaseProjectId: 'aman-computer-scan2print',
   allowedOrigins: ['https://scan2print-ac.web.app', 'http://localhost:3000'],
@@ -768,6 +770,7 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   const superAdminJwt = await createTestFirebaseJwtAndJwks({
     sub: 'uid-super-admin',
     email: 'owner@amancomputer.local',
+    email_verified: true,
     aud: 'aman-computer-scan2print',
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
     exp: nowSec + 3600,
@@ -777,6 +780,27 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   const arbitraryUserJwt = await createTestFirebaseJwtAndJwks({
     sub: 'uid-random-customer',
     email: 'random@example.com',
+    email_verified: true,
+    aud: 'aman-computer-scan2print',
+    iss: 'https://securetoken.google.com/aman-computer-scan2print',
+    exp: nowSec + 3600,
+    iat: nowSec - 10,
+  });
+
+  const unverifiedAdminJwt = await createTestFirebaseJwtAndJwks({
+    sub: 'uid-super-admin',
+    email: 'owner@amancomputer.local',
+    email_verified: false,
+    aud: 'aman-computer-scan2print',
+    iss: 'https://securetoken.google.com/aman-computer-scan2print',
+    exp: nowSec + 3600,
+    iat: nowSec - 10,
+  });
+
+  const wrongUidMatchingEmailJwt = await createTestFirebaseJwtAndJwks({
+    sub: 'uid-wrong-account',
+    email: 'owner@amancomputer.local',
+    email_verified: true,
     aud: 'aman-computer-scan2print',
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
     exp: nowSec + 3600,
@@ -809,6 +833,52 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   );
   assert.equal(nonAdmin.status, 403);
 
+  // Unverified Firebase email -> 401
+  const unverifiedAdmin = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${unverifiedAdminJwt.token}`},
+      body: JSON.stringify({operation: 'list_orders'}),
+    }),
+    {env: TEST_ENV, port, fetchImpl: jwksFetchFor(unverifiedAdminJwt.jwks)},
+  );
+  assert.equal(unverifiedAdmin.status, 401);
+
+  // Matching email but wrong Firebase UID -> 403
+  const wrongUidAdmin = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${wrongUidMatchingEmailJwt.token}`},
+      body: JSON.stringify({operation: 'list_orders'}),
+    }),
+    {
+      env: TEST_ENV,
+      port,
+      fetchImpl: jwksFetchFor(wrongUidMatchingEmailJwt.jwks),
+    },
+  );
+  assert.equal(wrongUidAdmin.status, 403);
+
+  // Tampered RS256 signature -> 401
+  const tokenParts = superAdminJwt.token.split('.');
+  const signature = tokenParts[2];
+  if (!signature) {
+    throw new Error('Generated Firebase JWT is missing its signature.');
+  }
+  const tamperedSignature =
+    (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1);
+  const tamperedToken = `${tokenParts[0]}.${tokenParts[1]}.${tamperedSignature}`;
+
+  const invalidSignature = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${tamperedToken}`},
+      body: JSON.stringify({operation: 'list_orders'}),
+    }),
+    {env: TEST_ENV, port, fetchImpl: jwksFetchFor(superAdminJwt.jwks)},
+  );
+  assert.equal(invalidSignature.status, 401);
+
   // Authorized Super Admin -> 200 & writes audit log
   const adminUpsert = await handleAdminOperations(
     new Request('https://api.local/admin-operations', {
@@ -830,7 +900,7 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
   assert.equal(adminUpsert.status, 200);
   assert.equal(port.auditLogs.length, 1);
 
-  // Maintenance cleanup requires service_role bearer
+  // Maintenance cleanup requires dedicated worker bearer
   const unauthMaint = await handleMaintenanceCleanup(
     new Request('https://api.local/maintenance-cleanup', {
       method: 'POST',
@@ -839,6 +909,27 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
     {env: TEST_ENV, port},
   );
   assert.equal(unauthMaint.status, 401);
+
+  // Missing worker secret must fail closed
+  const missingSecretMaint = await handleMaintenanceCleanup(
+    new Request('https://api.local/maintenance-cleanup', {
+      method: 'POST',
+    }),
+    {env: {...TEST_ENV, maintenanceWorkerSecret: ''}, port},
+  );
+  assert.equal(missingSecretMaint.status, 401);
+
+  // Old Supabase service-role credential must not authenticate the worker
+  const oldCredentialMaint = await handleMaintenanceCleanup(
+    new Request('https://api.local/maintenance-cleanup', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${TEST_ENV.supabaseServiceRoleKey}`,
+      },
+    }),
+    {env: TEST_ENV, port},
+  );
+  assert.equal(oldCredentialMaint.status, 401);
 
   // Seed a QZ-ack-only job whose lease expired: must NEVER delete files, must move to NEEDS_RECONCILIATION
   const draft = await port.createDraftOrder({
@@ -886,7 +977,7 @@ test('admin-operations enforces Firebase RS256 verification and single Super Adm
     new Request('https://api.local/maintenance-cleanup', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${TEST_ENV.supabaseServiceRoleKey}`,
+        Authorization: `Bearer ${TEST_ENV.maintenanceWorkerSecret}`,
       },
     }),
     {env: TEST_ENV, port},

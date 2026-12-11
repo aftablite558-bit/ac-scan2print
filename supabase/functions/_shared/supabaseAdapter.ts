@@ -31,6 +31,7 @@ export function loadDenoBackendEnv(): BackendEnv {
   return {
     supabaseUrl: Deno.env.get('SUPABASE_URL') ?? '',
     supabaseServiceRoleKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+    maintenanceWorkerSecret: Deno.env.get('MAINTENANCE_WORKER_SECRET') ?? '',
     turnstileSecretKey: Deno.env.get('TURNSTILE_SECRET_KEY') ?? '',
     firebaseProjectId:
       Deno.env.get('FIREBASE_PROJECT_ID') ?? 'aman-computer-scan2print',

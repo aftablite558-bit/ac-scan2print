@@ -9,6 +9,12 @@
  * - Operates as a safe no-op boundary when no DSN is configured.
  */
 import * as Sentry from '@sentry/react';
+import {
+  captureException,
+  captureMessage,
+  type Breadcrumb as SentryBreadcrumb,
+  type ErrorEvent as SentryErrorEvent,
+} from '@sentry/core';
 
 export interface MonitoringEvent {
   level: 'info' | 'warning' | 'error';
@@ -92,7 +98,7 @@ class SafeMonitoringBoundary {
         environment:
           options.environment ??
           (options.isDevelopment ? 'development' : 'production'),
-        beforeSend(event) {
+        beforeSend(event: SentryErrorEvent) {
           if (event.message) {
             event.message = redactSensitiveText(event.message);
           }
@@ -115,7 +121,7 @@ class SafeMonitoringBoundary {
           }
           return event;
         },
-        beforeBreadcrumb(breadcrumb) {
+        beforeBreadcrumb(breadcrumb: SentryBreadcrumb) {
           if (breadcrumb.message) {
             breadcrumb.message = redactSensitiveText(breadcrumb.message);
           }
@@ -214,7 +220,7 @@ class SafeMonitoringBoundary {
     }
     if (this.sentryInitialized && this.dsn) {
       if (event.level === 'error') {
-        Sentry.captureException(
+        captureException(
           originalError instanceof Error
             ? new Error(event.message)
             : event.message,
@@ -227,7 +233,7 @@ class SafeMonitoringBoundary {
           },
         );
       } else {
-        Sentry.captureMessage(event.message, {
+        captureMessage(event.message, {
           level: event.level,
           tags: {
             route: event.route ?? 'unknown',

@@ -248,13 +248,19 @@ export async function verifyFirebaseAdminJwt(
     };
   }
 
+  if (claims.email_verified !== true) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Firebase email address is not verified.',
+    };
+  }
+
   const activeSuperAdmin = adminAllowlist.find(
     (entry) =>
       entry.is_active &&
       entry.is_super_admin &&
-      (entry.firebase_uid === claims.sub ||
-        (claims.email &&
-          entry.email.toLowerCase() === claims.email.toLowerCase())),
+      entry.firebase_uid === claims.sub,
   );
 
   if (!activeSuperAdmin) {
