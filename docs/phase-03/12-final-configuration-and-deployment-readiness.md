@@ -89,7 +89,7 @@
 
 ## 8. GitHub CI/CD Status (`NOT VERIFIED REMOTELY`)
 
-- **Local Workflow Audit (`LOCAL VERIFIED`):** `.github/workflows/ci.yml` aligns `VITE_APP_NAME: AC Scan2Print`, `VITE_PUBLIC_SITE_URL: https://scan2print-ac.web.app`, `VITE_FIREBASE_MEASUREMENT_ID`, fallback project ID `aman-computer-scan2print`, and gates `deploy_firebase_hosting` on `push` to `main` + `vars.FIREBASE_DEPLOY_ENABLED == 'true'`.
+- **Local Workflow Audit (`LOCAL VERIFIED`):** `.github/workflows/ci.yml` aligns `VITE_APP_NAME: AC Scan2Print`, `VITE_PUBLIC_SITE_URL: https://scan2print-ac.web.app`, `VITE_FIREBASE_MEASUREMENT_ID`, fallback project ID `aman-computer-scan2print`, runs `deploy_firebase_hosting` on `push` to `main` (unless `vars.FIREBASE_DEPLOY_ENABLED == 'false'`), and validates `secrets.FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` before deploying.
 - **Remote GitHub Execution (`REMOTE VERIFIED: NO`):** No Git remote or GitHub repository execution occurred from inside this container.
 
 ---
@@ -109,11 +109,11 @@ To transition from `LOCAL VERIFIED` to `REMOTE VERIFIED` and `LIVE PRODUCTION VE
 2. **GitHub Repository & CI/CD Secrets/Variables (GitHub Settings):**
    - Push `main` and `develop` branches to the owner's GitHub repository.
    - Add GitHub Secret: `FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` (Firebase Hosting deploy service account JSON).
-   - Add GitHub Repository Variables (`Settings -> Secrets and variables -> Actions -> Variables`):
-     - `FIREBASE_DEPLOY_ENABLED=true`
+   - Add GitHub Repository Variables (`Settings -> Secrets and variables -> Actions -> Variables`, with workflow fallback support if stored under Secrets):
      - `FIREBASE_PROJECT_ID=aman-computer-scan2print`
      - `VITE_TURNSTILE_SITE_KEY`, `VITE_ERROR_MONITORING_DSN`, `VITE_ENABLE_SPATIAL_3D=false`
      - `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_MEASUREMENT_ID`
+     - *(Optional kill-switch)* `FIREBASE_DEPLOY_ENABLED=false` only when intentionally pausing deployments on `main`
      - *(Later in Phases 04/07)* `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
 3. **Trigger & Verify Live Deployment:**
    - Merge/push `main` to run CI + `deploy_firebase_hosting` (or deploy locally via `firebase login` followed by `bun run deploy:hosting`), then verify TLS, SPA reloads, and HTTP response headers live at `https://scan2print-ac.web.app`.

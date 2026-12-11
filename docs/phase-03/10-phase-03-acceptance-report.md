@@ -33,8 +33,8 @@
 
 | Check ID | Requirement | Status | Blocker / Next Action |
 |---|---|---|---|
-| `P3-CI-01` | `.github/workflows/ci.yml` targets Bun verification & gated Firebase Hosting live deployment on `main` | **CONFIGURED LOCALLY** | Updated with `VITE_FIREBASE_MEASUREMENT_ID`, `VITE_APP_NAME: AC Scan2Print`, and `aman-computer-scan2print` project ID fallback. |
-| `P3-CI-02` | Remote GitHub Actions PR & `main` workflow run | **PENDING EXTERNAL SETUP** | Push repo to GitHub and configure `FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT`, `FIREBASE_DEPLOY_ENABLED=true`, `FIREBASE_PROJECT_ID`, and `VITE_*` variables in GitHub Actions. |
+| `P3-CI-01` | `.github/workflows/ci.yml` targets Bun verification & gated Firebase Hosting live deployment on `main` | **CONFIGURED LOCALLY** | Updated `deploy_firebase_hosting` condition (`push` on `main` + `vars.FIREBASE_DEPLOY_ENABLED != 'false'`), added `FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` presence guard, and aligned `aman-computer-scan2print` fallbacks. |
+| `P3-CI-02` | Remote GitHub Actions PR & `main` workflow run | **PENDING EXTERNAL SETUP** | Push repo to GitHub and configure `FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` secret plus `FIREBASE_PROJECT_ID` and `VITE_*` variables in GitHub Actions. |
 
 ---
 

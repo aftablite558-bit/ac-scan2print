@@ -21,9 +21,10 @@
   5. `bun run test` (`tsx --test tests/*.test.ts`)
   6. `bun run build` (`vite build`)
 - **Job 2 — `deploy_firebase_hosting` (`push` to `main` only):**
-  - Requires `needs: verify` and explicit repository configuration (`vars.FIREBASE_PROJECT_ID != '' && vars.FIREBASE_PROJECT_ID != 'PENDING_OWNER_FIREBASE_PROJECT_ID'`).
+  - Requires `needs: verify`, `github.event_name == 'push' && github.ref == 'refs/heads/main'`, and `vars.FIREBASE_DEPLOY_ENABLED != 'false'` (deploys automatically on `main` pushes unless explicitly paused via `FIREBASE_DEPLOY_ENABLED=false`).
+  - Validates `secrets.FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` is present without printing secrets.
   - Builds production bundle with `VITE_APP_ENV=production` and `VITE_PUBLIC_SITE_URL=https://scan2print-ac.web.app`.
-  - Deploys `dist/` via `FirebaseExtended/action-hosting-deploy@v0` using `secrets.FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` to live site `scan2print-ac` configured in `/firebase.json`.
+  - Deploys `dist/` via `FirebaseExtended/action-hosting-deploy@v0` using `secrets.FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` and `projectId` (`vars.FIREBASE_PROJECT_ID || secrets.FIREBASE_PROJECT_ID || 'aman-computer-scan2print'`) to live site `scan2print-ac` configured in `/firebase.json`.
 
 ---
 
@@ -31,4 +32,4 @@
 
 - Owner GitHub repository setup + branch protection on `main`.
 - GitHub Repository Secret: `FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT` (Firebase service account JSON).
-- GitHub Repository Variables: `FIREBASE_PROJECT_ID` (exact dedicated AC Scan2Print Firebase project ID) plus public `VITE_*` variables (`VITE_TURNSTILE_SITE_KEY`, `VITE_FIREBASE_*`, `VITE_SUPABASE_*`, `VITE_ERROR_MONITORING_DSN`).
+- GitHub Repository Variables (with fallback support if placed in Secrets): `FIREBASE_PROJECT_ID` (defaults to `aman-computer-scan2print`) plus public `VITE_*` variables (`VITE_TURNSTILE_SITE_KEY`, `VITE_FIREBASE_*`, `VITE_SUPABASE_*`, `VITE_ERROR_MONITORING_DSN`). Optional kill-switch variable: `FIREBASE_DEPLOY_ENABLED` (set to `'false'` only to pause deployments).

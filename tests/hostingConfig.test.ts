@@ -53,3 +53,28 @@ test('.firebaserc binds default project to aman-computer-scan2print and Cloudfla
   assert.equal(fs.existsSync(path.join(ROOT_DIR, 'public/_redirects')), false);
   assert.equal(fs.existsSync(path.join(ROOT_DIR, 'public/_headers')), false);
 });
+
+test('ci.yml preserves verify checks and triggers deploy_firebase_hosting on push to main without blocking on unset FIREBASE_DEPLOY_ENABLED', () => {
+  const ciRaw = fs.readFileSync(
+    path.join(ROOT_DIR, '.github/workflows/ci.yml'),
+    'utf8',
+  );
+
+  for (const checkCmd of [
+    'bun install --frozen-lockfile',
+    'bun run format:check',
+    'bun run lint',
+    'bun run typecheck',
+    'bun run test',
+    'bun run build',
+  ]) {
+    assert.ok(ciRaw.includes(checkCmd), `Expected CI check "${checkCmd}"`);
+  }
+
+  assert.ok(ciRaw.includes("github.event_name == 'push'"));
+  assert.ok(ciRaw.includes("github.ref == 'refs/heads/main'"));
+  assert.equal(ciRaw.includes("vars.FIREBASE_DEPLOY_ENABLED == 'true'"), false);
+  assert.ok(ciRaw.includes("vars.FIREBASE_DEPLOY_ENABLED != 'false'"));
+  assert.ok(ciRaw.includes('secrets.FIREBASE_SERVICE_ACCOUNT_SCAN2PRINT'));
+  assert.ok(ciRaw.includes('aman-computer-scan2print'));
+});
