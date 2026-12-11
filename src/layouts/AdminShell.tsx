@@ -2,23 +2,27 @@ import {useState} from 'react';
 import {Link, NavLink, Outlet, useLocation} from 'react-router-dom';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   Bell,
+  Clock3,
   FileWarning,
   IndianRupee,
   LayoutDashboard,
-  Lock,
+  LogOut,
   Menu,
   MonitorCheck,
   Printer,
   QrCode,
   ReceiptText,
+  RefreshCw,
   Settings,
   Users,
   X,
 } from 'lucide-react';
+import {useAdminAuth} from '../lib/useAdminAuth';
+import {formatRemainingSessionDuration} from '../lib/adminAuthLogic';
 import {ADMIN_ROUTES} from '../routes/routeConfig';
-import {StatusBadge} from '../components/ui/StatusBadge';
 
 const ADMIN_ICON_BY_ID: Record<string, typeof LayoutDashboard> = {
   'adm-dashboard': LayoutDashboard,
@@ -37,6 +41,15 @@ const ADMIN_ICON_BY_ID: Record<string, typeof LayoutDashboard> = {
 export function AdminShell() {
   const [openSidebarPath, setOpenSidebarPath] = useState<string | null>(null);
   const location = useLocation();
+  const {
+    session,
+    remainingSeconds,
+    logoutState,
+    logoutNotice,
+    signOut,
+    signOutLocallyOnly,
+  } = useAdminAuth();
+
   const sidebarOpen = openSidebarPath === location.pathname;
   const setSidebarOpen = (open: boolean) => {
     setOpenSidebarPath(open ? location.pathname : null);
@@ -145,36 +158,94 @@ export function AdminShell() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="glass-smoked sticky top-0 z-30 flex min-h-[64px] items-center justify-between gap-3 border-x-0 border-t-0 px-4 py-2.5 sm:px-6">
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 aria-expanded={sidebarOpen}
                 aria-label="Open admin sidebar"
                 onClick={() => setSidebarOpen(true)}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#dcf7ff]/25 bg-white/5 text-[#f7fcff] lg:hidden"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#dcf7ff]/25 bg-white/5 text-[#f7fcff] lg:hidden"
               >
                 <Menu className="h-5 w-5" aria-hidden="true" />
               </button>
-              <StatusBadge
-                tone="cyan"
-                label="Super Admin Only"
-                className="whitespace-nowrap"
-              />
+              <div className="flex min-w-0 items-center gap-2 text-xs sm:text-sm">
+                <span className="font-semibold whitespace-nowrap text-[#8cf5ff]">
+                  Super Admin
+                </span>
+                {session?.email ? (
+                  <>
+                    <span aria-hidden="true" className="text-[#b9d0e2]/55">
+                      ·
+                    </span>
+                    <span className="truncate text-[#b9d0e2]">
+                      {session.email}
+                    </span>
+                  </>
+                ) : null}
+              </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
-              <Link
-                to="/admin/login"
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#dcf7ff]/20 bg-white/5 px-3 text-xs font-semibold whitespace-nowrap text-[#f7fcff] hover:border-[#57f1ff]/50 sm:px-3.5"
-              >
-                <Lock
+            <div className="flex shrink-0 items-center gap-3">
+              <div className="hidden items-center gap-1.5 font-mono text-xs text-[#b9d0e2] tabular-nums sm:flex">
+                <Clock3
                   className="h-3.5 w-3.5 shrink-0 text-[#57f1ff]"
                   aria-hidden="true"
                 />
-                <span>Sign In</span>
-              </Link>
+                <span>
+                  {formatRemainingSessionDuration(remainingSeconds)} left
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={logoutState === 'signing_out'}
+                onClick={() => void signOut()}
+                className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-[#dcf7ff]/20 bg-white/5 px-3.5 text-xs font-semibold whitespace-nowrap text-[#f7fcff] transition-colors hover:border-[#57f1ff]/50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <LogOut
+                  className="h-3.5 w-3.5 shrink-0 text-[#57f1ff]"
+                  aria-hidden="true"
+                />
+                <span>
+                  {logoutState === 'signing_out' ? 'Signing Out…' : 'Sign Out'}
+                </span>
+              </button>
             </div>
           </header>
+
+          {logoutState === 'server_revocation_failed' && logoutNotice ? (
+            <div
+              role="alert"
+              className="border-b border-[#ffbe55]/45 bg-[#ffbe55]/12 px-4 py-3 text-sm text-[#ffd996] sm:px-6"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{logoutNotice}</span>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void signOut()}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#57f1ff]/60 bg-[#19d9f2]/20 px-3.5 text-xs font-semibold whitespace-nowrap text-[#f7fcff] hover:bg-[#19d9f2]/30"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Retry Server Sign Out</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void signOutLocallyOnly()}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center rounded-xl border border-[#ff647c]/50 bg-[#ff647c]/18 px-3.5 text-xs font-semibold whitespace-nowrap text-[#ffb8c3] hover:bg-[#ff647c]/28"
+                  >
+                    <span>Sign Out Locally Only</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           <main id="main-content" className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
             <Outlet />

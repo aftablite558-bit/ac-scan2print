@@ -3,13 +3,14 @@
  * Authority: Architecture MD §0.1 #6-7, §14, §19.2-§19.3; Phase 01 RSK-03, RSK-05
  */
 
-import type {
-  AdminIdentityRecord,
-  OrderDocumentRecord,
-  OrderRecord,
-  PricingRuleRecord,
-  PrinterRecord,
-  ShopSettingsConfig,
+import {
+  ADMIN_MAX_SESSION_SECONDS,
+  type AdminIdentityRecord,
+  type OrderDocumentRecord,
+  type OrderRecord,
+  type PricingRuleRecord,
+  type PrinterRecord,
+  type ShopSettingsConfig,
 } from './types.ts';
 
 export async function sha256Hex(input: string): Promise<string> {
@@ -133,6 +134,15 @@ export async function verifyTurnstileServerToken(
   }
 }
 
+export type AdminAuthErrorCode =
+  | 'UNAUTHORIZED'
+  | 'MISSING_AUTH_TIME'
+  | 'INVALID_AUTH_TIME'
+  | 'AUTH_TIME_IN_FUTURE'
+  | 'SESSION_EXPIRED'
+  | 'TOKEN_REVOKED'
+  | 'FORBIDDEN_NOT_SUPER_ADMIN';
+
 export interface VerifiedFirebaseClaims {
   uid: string;
   email: string;
@@ -140,6 +150,7 @@ export interface VerifiedFirebaseClaims {
   aud: string;
   iss: string;
   exp: number;
+  authTimeSeconds: number;
 }
 
 function decodeBase64UrlToUint8Array(input: string): Uint8Array {
@@ -169,15 +180,31 @@ export async function verifyFirebaseAdminJwt(
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<
   | {ok: true; admin: AdminIdentityRecord; claims: VerifiedFirebaseClaims}
-  | {ok: false; status: 401 | 403; error: string}
+  | {
+      ok: false;
+      status: 401 | 403;
+      code: AdminAuthErrorCode;
+      error: string;
+      deniedUid?: string;
+    }
 > {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return {ok: false, status: 401, error: 'Missing Bearer token.'};
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Missing Bearer token.',
+    };
   }
   const token = authHeader.slice('Bearer '.length).trim();
   const segments = token.split('.');
   if (segments.length !== 3) {
-    return {ok: false, status: 401, error: 'Malformed Firebase ID token.'};
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Malformed Firebase ID token.',
+    };
   }
 
   const [headerSeg, payloadSeg, sigSeg] = segments as [string, string, string];
@@ -190,22 +217,34 @@ export async function verifyFirebaseAdminJwt(
     iss?: string;
     exp?: number;
     iat?: number;
+    auth_time?: unknown;
   };
   try {
     header = decodeBase64UrlJson(headerSeg);
     claims = decodeBase64UrlJson(payloadSeg);
   } catch {
-    return {ok: false, status: 401, error: 'Invalid Firebase token encoding.'};
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Invalid Firebase token encoding.',
+    };
   }
 
   if (header.alg !== 'RS256' || !header.kid) {
-    return {ok: false, status: 401, error: 'Unsupported token algorithm.'};
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Unsupported token algorithm.',
+    };
   }
 
   if (!expectedProjectId || !expectedProjectId.trim()) {
     return {
       ok: false,
       status: 401,
+      code: 'UNAUTHORIZED',
       error: 'Firebase project configuration is missing on server.',
     };
   }
@@ -223,6 +262,7 @@ export async function verifyFirebaseAdminJwt(
     return {
       ok: false,
       status: 401,
+      code: 'UNAUTHORIZED',
       error: 'Firebase ID token failed project or expiration verification.',
     };
   }
@@ -235,6 +275,7 @@ export async function verifyFirebaseAdminJwt(
       return {
         ok: false,
         status: 401,
+        code: 'UNAUTHORIZED',
         error: 'Failed to fetch Firebase token signing keys.',
       };
     }
@@ -245,13 +286,19 @@ export async function verifyFirebaseAdminJwt(
     return {
       ok: false,
       status: 401,
+      code: 'UNAUTHORIZED',
       error: 'Firebase token key verification unavailable.',
     };
   }
 
   const jwk = jwks.keys?.find((key) => key.kid === header.kid);
   if (!jwk) {
-    return {ok: false, status: 401, error: 'Unknown Firebase token key ID.'};
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Unknown Firebase token key ID.',
+    };
   }
 
   try {
@@ -274,6 +321,7 @@ export async function verifyFirebaseAdminJwt(
       return {
         ok: false,
         status: 401,
+        code: 'UNAUTHORIZED',
         error: 'Invalid Firebase token signature.',
       };
     }
@@ -281,7 +329,50 @@ export async function verifyFirebaseAdminJwt(
     return {
       ok: false,
       status: 401,
+      code: 'UNAUTHORIZED',
       error: 'Token signature verification failed.',
+    };
+  }
+
+  // Validate integer auth_time claim & fixed 8-hour (28,800s) session window
+  if (claims.auth_time === undefined) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'MISSING_AUTH_TIME',
+      error: 'Firebase ID token is missing required auth_time claim.',
+    };
+  }
+
+  if (
+    typeof claims.auth_time !== 'number' ||
+    !Number.isInteger(claims.auth_time) ||
+    claims.auth_time <= 0
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_AUTH_TIME',
+      error: 'Firebase ID token contains an invalid auth_time claim.',
+    };
+  }
+
+  if (claims.auth_time > nowSeconds) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_TIME_IN_FUTURE',
+      error: 'Firebase ID token auth_time cannot be in the future.',
+    };
+  }
+
+  const sessionAgeSeconds = nowSeconds - claims.auth_time;
+  if (sessionAgeSeconds > ADMIN_MAX_SESSION_SECONDS) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'SESSION_EXPIRED',
+      error: 'Super Admin session expired after 8 hours. Please sign in again.',
     };
   }
 
@@ -289,7 +380,9 @@ export async function verifyFirebaseAdminJwt(
     return {
       ok: false,
       status: 403,
+      code: 'FORBIDDEN_NOT_SUPER_ADMIN',
       error: 'Forbidden: verified Firebase email is required for Super Admin.',
+      deniedUid: claims.sub,
     };
   }
 
@@ -304,8 +397,32 @@ export async function verifyFirebaseAdminJwt(
     return {
       ok: false,
       status: 403,
+      code: 'FORBIDDEN_NOT_SUPER_ADMIN',
       error: 'Forbidden: account is not the authorized Super Admin.',
+      deniedUid: claims.sub,
     };
+  }
+
+  // Validate against database-backed integer-second revocation watermark
+  if (activeSuperAdmin.tokens_valid_after) {
+    const parsedWatermarkMs = Date.parse(activeSuperAdmin.tokens_valid_after);
+    if (Number.isNaN(parsedWatermarkMs)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_REVOKED',
+        error: 'Session revocation state could not be verified.',
+      };
+    }
+    const watermarkSec = Math.floor(parsedWatermarkMs / 1000);
+    if (claims.auth_time <= watermarkSec) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_REVOKED',
+        error: 'Session has been revoked. Please sign in again.',
+      };
+    }
   }
 
   return {
@@ -318,6 +435,7 @@ export async function verifyFirebaseAdminJwt(
       aud: claims.aud,
       iss: claims.iss,
       exp: claims.exp,
+      authTimeSeconds: claims.auth_time,
     },
   };
 }

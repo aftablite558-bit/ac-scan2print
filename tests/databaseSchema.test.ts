@@ -12,6 +12,7 @@ const EXPECTED_MIGRATIONS = [
   '202612110003_phase04_rls_and_storage.sql',
   '202612110004_phase04_db_functions_and_triggers.sql',
   '202612110005_phase04_security_and_scan_hardening.sql',
+  '202612110006_phase05_admin_auth_session_hardening.sql',
 ];
 
 function readAllMigrations(): string {
@@ -193,4 +194,59 @@ test('database RPC functions enforce exact-paise duplex math and service_role-on
       'GRANT EXECUTE ON FUNCTION public.submit_print_order_tx(UUID, TEXT, TEXT, TEXT, TEXT, public.print_color_mode, public.print_side_mode, INTEGER, TEXT, TEXT) TO service_role',
     ),
   );
+});
+
+test('Phase 05 migration 0006 adds whole-second tokens_valid_after and search_path-hardened atomic auth RPCs for service_role only', () => {
+  const authSql = fs.readFileSync(
+    path.join(
+      MIGRATIONS_DIR,
+      '202612110006_phase05_admin_auth_session_hardening.sql',
+    ),
+    'utf8',
+  );
+
+  const codeOnly = authSql.replace(/--.*$/gm, '');
+  assert.ok(
+    codeOnly.includes(
+      'ADD COLUMN IF NOT EXISTS tokens_valid_after TIMESTAMPTZ',
+    ),
+  );
+  assert.ok(
+    codeOnly.includes(
+      'CREATE OR REPLACE FUNCTION public.record_admin_login_tx',
+    ),
+  );
+  assert.ok(
+    codeOnly.includes(
+      'CREATE OR REPLACE FUNCTION public.revoke_admin_tokens_tx',
+    ),
+  );
+  assert.equal((codeOnly.match(/SET search_path = ''/g) ?? []).length, 2);
+  assert.ok(authSql.includes("pg_catalog.date_trunc('second', v_now)"));
+  assert.ok(authSql.includes('pg_catalog.jsonb_build_object'));
+  assert.ok(authSql.includes('IF p_is_interactive_login THEN'));
+  assert.ok(authSql.includes("'ADMIN_LOGIN'"));
+  assert.ok(authSql.includes("'ADMIN_LOGOUT', 'REVOKE_ADMIN_SESSIONS'"));
+  assert.ok(
+    authSql.includes(
+      'REVOKE ALL ON FUNCTION public.record_admin_login_tx(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon, authenticated',
+    ),
+  );
+  assert.ok(
+    authSql.includes(
+      'GRANT EXECUTE ON FUNCTION public.record_admin_login_tx(UUID, BOOLEAN, TEXT) TO service_role',
+    ),
+  );
+  assert.ok(
+    authSql.includes(
+      'REVOKE ALL ON FUNCTION public.revoke_admin_tokens_tx(UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated',
+    ),
+  );
+  assert.ok(
+    authSql.includes(
+      'GRANT EXECUTE ON FUNCTION public.revoke_admin_tokens_tx(UUID, TEXT, TEXT) TO service_role',
+    ),
+  );
+  // Ensure no shop_settings session column or password reset table was added
+  assert.equal(authSql.toLowerCase().includes('shop_settings'), false);
 });

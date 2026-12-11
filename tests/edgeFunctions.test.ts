@@ -47,6 +47,7 @@ async function createTestFirebaseJwtAndJwks(claims: {
   iss: string;
   exp: number;
   iat: number;
+  auth_time?: unknown;
 }): Promise<{token: string; jwks: {keys: Array<JsonWebKey & {kid: string}>}}> {
   const keyPair = await crypto.subtle.generateKey(
     {
@@ -111,6 +112,9 @@ class InMemoryBackendPort implements BackendPort {
   notifications: Array<Record<string, unknown>> = [];
   auditLogs: Array<Record<string, unknown>> = [];
   storage = new Map<string, Uint8Array>();
+  simulateAuthTxFailure: 'none' | 'audit_insert_error' | 'row_update_error' =
+    'none';
+  txNow: () => Date = () => new Date();
   scanDocumentForMalware?: (
     bucket: string,
     objectKey: string,
@@ -487,6 +491,115 @@ class InMemoryBackendPort implements BackendPort {
   async appendAdminAuditLog(entry: Record<string, unknown>) {
     this.auditLogs.push(entry);
   }
+  async recordAdminLoginTx(input: {
+    adminId: string;
+    isInteractiveLogin: boolean;
+    note?: string | null;
+  }) {
+    const idx = this.admins.findIndex(
+      (a) => a.id === input.adminId && a.is_active && a.is_super_admin,
+    );
+    const matched = idx === -1 ? undefined : this.admins[idx];
+    if (!matched) {
+      throw new Error(
+        `Authorized active Super Admin ${input.adminId} not found`,
+      );
+    }
+    const adminSnapshot: AdminIdentityRecord = {...matched};
+    const auditSnapshot = [...this.auditLogs];
+
+    if (!input.isInteractiveLogin) {
+      return {
+        adminId: adminSnapshot.id,
+        email: adminSnapshot.email,
+        displayName: adminSnapshot.display_name ?? null,
+        lastLoginAt: adminSnapshot.last_login_at ?? null,
+        tokensValidAfter: adminSnapshot.tokens_valid_after ?? null,
+      };
+    }
+
+    try {
+      const loginTs = this.txNow().toISOString();
+      if (this.simulateAuthTxFailure === 'row_update_error') {
+        throw new Error('Simulated DB error updating last_login_at');
+      }
+      this.admins[idx] = {...adminSnapshot, last_login_at: loginTs};
+
+      if (this.simulateAuthTxFailure === 'audit_insert_error') {
+        throw new Error('Simulated DB error inserting ADMIN_LOGIN audit log');
+      }
+      this.auditLogs.push({
+        actor_type: 'SUPER_ADMIN',
+        actor_id: adminSnapshot.id,
+        action: 'ADMIN_LOGIN',
+        target_type: 'admin_identities',
+        target_id: adminSnapshot.id,
+        reason: input.note?.trim() || 'Super Admin signed in via Firebase Auth',
+      });
+      return {
+        adminId: adminSnapshot.id,
+        email: adminSnapshot.email,
+        displayName: adminSnapshot.display_name ?? null,
+        lastLoginAt: loginTs,
+        tokensValidAfter: adminSnapshot.tokens_valid_after ?? null,
+      };
+    } catch (err) {
+      // Atomic PostgreSQL transaction rollback simulation
+      this.admins[idx] = adminSnapshot;
+      this.auditLogs = auditSnapshot;
+      throw err;
+    }
+  }
+  async revokeAdminTokensTx(input: {
+    adminId: string;
+    action: 'ADMIN_LOGOUT' | 'REVOKE_ADMIN_SESSIONS';
+    reason?: string | null;
+  }) {
+    const idx = this.admins.findIndex(
+      (a) => a.id === input.adminId && a.is_active && a.is_super_admin,
+    );
+    const matched = idx === -1 ? undefined : this.admins[idx];
+    if (!matched) {
+      throw new Error(
+        `Authorized active Super Admin ${input.adminId} not found`,
+      );
+    }
+    const adminSnapshot: AdminIdentityRecord = {...matched};
+    const auditSnapshot = [...this.auditLogs];
+
+    try {
+      const epochSec = Math.floor(this.txNow().getTime() / 1000);
+      const watermarkIso = new Date(epochSec * 1000).toISOString();
+      if (this.simulateAuthTxFailure === 'row_update_error') {
+        throw new Error('Simulated DB error updating tokens_valid_after');
+      }
+      this.admins[idx] = {...adminSnapshot, tokens_valid_after: watermarkIso};
+
+      if (this.simulateAuthTxFailure === 'audit_insert_error') {
+        throw new Error(
+          `Simulated DB error inserting ${input.action} audit log`,
+        );
+      }
+      this.auditLogs.push({
+        actor_type: 'SUPER_ADMIN',
+        actor_id: adminSnapshot.id,
+        action: input.action,
+        target_type: 'admin_identities',
+        target_id: adminSnapshot.id,
+        reason: input.reason ?? input.action,
+      });
+      return {
+        adminId: adminSnapshot.id,
+        tokensValidAfter: watermarkIso,
+        tokensValidAfterEpochSec: epochSec,
+      };
+    } catch (err) {
+      // Atomic PostgreSQL transaction rollback simulation
+      this.admins[idx] = adminSnapshot;
+      this.auditLogs = auditSnapshot;
+      throw err;
+    }
+  }
   async listExpiredDraftOrders(nowIso: string) {
     return Array.from(this.orders.values()).filter(
       (o) =>
@@ -859,6 +972,7 @@ test('admin-operations enforces Firebase RS256, email_verified, and UID-only Sup
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
     exp: nowSec + 3600,
     iat: nowSec - 10,
+    auth_time: nowSec - 10,
   });
 
   const unverifiedAdminJwt = await createTestFirebaseJwtAndJwks({
@@ -869,6 +983,7 @@ test('admin-operations enforces Firebase RS256, email_verified, and UID-only Sup
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
     exp: nowSec + 3600,
     iat: nowSec - 10,
+    auth_time: nowSec - 10,
   });
 
   const emailOnlyMismatchUidJwt = await createTestFirebaseJwtAndJwks({
@@ -879,6 +994,7 @@ test('admin-operations enforces Firebase RS256, email_verified, and UID-only Sup
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
     exp: nowSec + 3600,
     iat: nowSec - 10,
+    auth_time: nowSec - 10,
   });
 
   const arbitraryUserJwt = await createTestFirebaseJwtAndJwks({
@@ -889,6 +1005,7 @@ test('admin-operations enforces Firebase RS256, email_verified, and UID-only Sup
     iss: 'https://securetoken.google.com/aman-computer-scan2print',
     exp: nowSec + 3600,
     iat: nowSec - 10,
+    auth_time: nowSec - 10,
   });
 
   const jwksFetchFor =
@@ -962,7 +1079,13 @@ test('admin-operations enforces Firebase RS256, email_verified, and UID-only Sup
     {env: TEST_ENV, port, fetchImpl: jwksFetchFor(superAdminJwt.jwks)},
   );
   assert.equal(adminUpsert.status, 200);
-  assert.equal(port.auditLogs.length, 1);
+  // 3 prior 403 ADMIN_ACCESS_DENIED logs + 1 UPSERT_PRICING_RULE log = 4
+  assert.equal(port.auditLogs.length, 4);
+  assert.equal(
+    port.auditLogs.filter((l) => l.action === 'ADMIN_ACCESS_DENIED').length,
+    3,
+  );
+  assert.equal(port.auditLogs[3]?.action, 'UPSERT_PRICING_RULE');
 
   // Maintenance cleanup requires dedicated MAINTENANCE_WORKER_SECRET (rejects wrong secret and service_role key)
   const unauthMaint = await handleMaintenanceCleanup(
@@ -1230,4 +1353,254 @@ test('submitting an expired draft commits EXPIRED + deletion_status PENDING with
     (await port.getOrderById(draft.orderId))?.deletion_status,
     'PURGED',
   );
+});
+
+test('Phase 05 admin auth boundaries: 28,800s valid vs 28,801s expired, future auth_time rejected, refresh invariance, same-second revocation precision, interactive-only last_login_at, and atomic TX rollback', async () => {
+  const fixedNowMs = Date.UTC(2026, 11, 11, 12, 0, 0, 950);
+  const fixedNowSec = Math.floor(fixedNowMs / 1000);
+  const fixedNow = () => new Date(fixedNowMs);
+
+  const port = new InMemoryBackendPort();
+  port.txNow = fixedNow;
+
+  const makeAdminJwt = (overrides: {
+    auth_time?: unknown;
+    iat?: number;
+    exp?: number;
+  }) =>
+    createTestFirebaseJwtAndJwks({
+      sub: 'uid-super-admin',
+      email: 'owner@amancomputer.local',
+      email_verified: true,
+      aud: 'aman-computer-scan2print',
+      iss: 'https://securetoken.google.com/aman-computer-scan2print',
+      iat: overrides.iat ?? fixedNowSec - 5,
+      exp: overrides.exp ?? fixedNowSec + 3600,
+      ...(overrides.auth_time !== undefined
+        ? {auth_time: overrides.auth_time}
+        : {}),
+    });
+
+  const callAdminOp = async (
+    bundle: {token: string; jwks: {keys: Array<JsonWebKey & {kid: string}>}},
+    operation: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    handleAdminOperations(
+      new Request('https://api.local/admin-operations', {
+        method: 'POST',
+        headers: {Authorization: `Bearer ${bundle.token}`},
+        body: JSON.stringify({operation, payload}),
+      }),
+      {
+        env: TEST_ENV,
+        port,
+        now: fixedNow,
+        fetchImpl: async () =>
+          new Response(JSON.stringify(bundle.jwks), {status: 200}),
+      },
+    );
+
+  // 1. Missing and non-integer auth_time must return 401
+  const missingAuthTimeRes = await callAdminOp(
+    await makeAdminJwt({}),
+    'verify_admin_session',
+  );
+  assert.equal(missingAuthTimeRes.status, 401);
+  assert.equal(
+    ((await missingAuthTimeRes.json()) as {error: {code: string}}).error.code,
+    'MISSING_AUTH_TIME',
+  );
+
+  const floatAuthTimeRes = await callAdminOp(
+    await makeAdminJwt({auth_time: fixedNowSec - 10.5}),
+    'verify_admin_session',
+  );
+  assert.equal(floatAuthTimeRes.status, 401);
+  assert.equal(
+    ((await floatAuthTimeRes.json()) as {error: {code: string}}).error.code,
+    'INVALID_AUTH_TIME',
+  );
+
+  // 2. Future auth_time (now + 1s) rejected with 401 AUTH_TIME_IN_FUTURE
+  const futureAuthTimeRes = await callAdminOp(
+    await makeAdminJwt({auth_time: fixedNowSec + 1}),
+    'verify_admin_session',
+  );
+  assert.equal(futureAuthTimeRes.status, 401);
+  assert.equal(
+    ((await futureAuthTimeRes.json()) as {error: {code: string}}).error.code,
+    'AUTH_TIME_IN_FUTURE',
+  );
+
+  // 3. Exact 8-hour boundary: 28,800s VALID, 28,801s EXPIRED, refreshed iat/exp does NOT extend
+  const exactMaxRes = await callAdminOp(
+    await makeAdminJwt({auth_time: fixedNowSec - 28_800}),
+    'verify_admin_session',
+    {trigger: 'resume'},
+  );
+  assert.equal(exactMaxRes.status, 200);
+  // Session resume MUST NOT update last_login_at or insert ADMIN_LOGIN audit log
+  assert.equal(port.admins[0]?.last_login_at ?? null, null);
+  assert.equal(port.auditLogs.length, 0);
+
+  // Refreshed token (fresh iat & exp) with auth_time 28,801s old MUST be rejected as SESSION_EXPIRED
+  const refreshedExpiredRes = await callAdminOp(
+    await makeAdminJwt({
+      auth_time: fixedNowSec - 28_801,
+      iat: fixedNowSec,
+      exp: fixedNowSec + 3600,
+    }),
+    'verify_admin_session',
+  );
+  assert.equal(refreshedExpiredRes.status, 401);
+  assert.equal(
+    ((await refreshedExpiredRes.json()) as {error: {code: string}}).error.code,
+    'SESSION_EXPIRED',
+  );
+
+  // 4. Interactive login updates last_login_at + logs ADMIN_LOGIN atomically; resume preserves it
+  const freshLoginJwt = await makeAdminJwt({auth_time: fixedNowSec});
+  const loginRes = await callAdminOp(freshLoginJwt, 'verify_admin_session', {
+    trigger: 'login',
+  });
+  assert.equal(loginRes.status, 200);
+  const firstLoginTs = port.admins[0]?.last_login_at;
+  assert.ok(firstLoginTs);
+  assert.equal(port.auditLogs.length, 1);
+  assert.equal(port.auditLogs[0]?.action, 'ADMIN_LOGIN');
+
+  // Routine resume later does not mutate last_login_at or emit ADMIN_LOGIN
+  port.txNow = () => new Date(fixedNowMs + 60_000);
+  const resumeRes = await callAdminOp(freshLoginJwt, 'verify_admin_session', {
+    trigger: 'resume',
+  });
+  assert.equal(resumeRes.status, 200);
+  assert.equal(port.admins[0]?.last_login_at, firstLoginTs);
+  assert.equal(port.auditLogs.length, 1);
+
+  // 5. Same-second logout & revocation watermark precision (S.950 -> truncated S.000Z)
+  port.txNow = fixedNow;
+  const logoutRes = await callAdminOp(freshLoginJwt, 'record_admin_logout');
+  assert.equal(logoutRes.status, 200);
+  const logoutJson = (await logoutRes.json()) as {
+    loggedOut: boolean;
+    tokensValidAfter: string;
+    tokensValidAfterEpochSec: number;
+  };
+  assert.equal(logoutJson.loggedOut, true);
+  assert.equal(logoutJson.tokensValidAfterEpochSec, fixedNowSec);
+  assert.equal(
+    logoutJson.tokensValidAfter,
+    new Date(fixedNowSec * 1000).toISOString(),
+  );
+  assert.equal(port.auditLogs[1]?.action, 'ADMIN_LOGOUT');
+
+  // Pre-logout token minted in the same second S (auth_time === S) MUST be rejected as TOKEN_REVOKED
+  const replaySameSecRes = await callAdminOp(freshLoginJwt, 'list_orders');
+  assert.equal(replaySameSecRes.status, 401);
+  assert.equal(
+    ((await replaySameSecRes.json()) as {error: {code: string}}).error.code,
+    'TOKEN_REVOKED',
+  );
+
+  // Even if DB watermark has fractional .950ms stored directly, auth_time === S is rejected and S+1 succeeds
+  port.admins[0] = {
+    ...port.admins[0]!,
+    tokens_valid_after: new Date(fixedNowMs).toISOString(),
+  };
+  const stillSameSecRes = await callAdminOp(freshLoginJwt, 'list_orders');
+  assert.equal(stillSameSecRes.status, 401);
+
+  const nextSecJwt = await createTestFirebaseJwtAndJwks({
+    sub: 'uid-super-admin',
+    email: 'owner@amancomputer.local',
+    email_verified: true,
+    aud: 'aman-computer-scan2print',
+    iss: 'https://securetoken.google.com/aman-computer-scan2print',
+    auth_time: fixedNowSec + 1,
+    iat: fixedNowSec + 1,
+    exp: fixedNowSec + 3600,
+  });
+  const afterRolloverRes = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${nextSecJwt.token}`},
+      body: JSON.stringify({
+        operation: 'verify_admin_session',
+        payload: {trigger: 'login'},
+      }),
+    }),
+    {
+      env: TEST_ENV,
+      port,
+      now: () => new Date((fixedNowSec + 2) * 1000),
+      fetchImpl: async () =>
+        new Response(JSON.stringify(nextSecJwt.jwks), {status: 200}),
+    },
+  );
+  assert.equal(afterRolloverRes.status, 200);
+
+  // 6. Atomic rollback guarantees: if audit insert fails during login, logout, or revoke, NO DB state changes persist
+  const preRollbackAdmin = {...port.admins[0]!};
+  const preRollbackAuditCount = port.auditLogs.length;
+
+  port.simulateAuthTxFailure = 'audit_insert_error';
+  const failedLoginTx = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${nextSecJwt.token}`},
+      body: JSON.stringify({
+        operation: 'verify_admin_session',
+        payload: {trigger: 'login'},
+      }),
+    }),
+    {
+      env: TEST_ENV,
+      port,
+      now: () => new Date((fixedNowSec + 5) * 1000),
+      fetchImpl: async () =>
+        new Response(JSON.stringify(nextSecJwt.jwks), {status: 200}),
+    },
+  );
+  assert.equal(failedLoginTx.status, 500);
+  assert.deepEqual(port.admins[0], preRollbackAdmin);
+  assert.equal(port.auditLogs.length, preRollbackAuditCount);
+
+  const failedLogoutTx = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${nextSecJwt.token}`},
+      body: JSON.stringify({operation: 'record_admin_logout'}),
+    }),
+    {
+      env: TEST_ENV,
+      port,
+      now: () => new Date((fixedNowSec + 5) * 1000),
+      fetchImpl: async () =>
+        new Response(JSON.stringify(nextSecJwt.jwks), {status: 200}),
+    },
+  );
+  assert.equal(failedLogoutTx.status, 500);
+  assert.deepEqual(port.admins[0], preRollbackAdmin);
+  assert.equal(port.auditLogs.length, preRollbackAuditCount);
+
+  const failedRevokeTx = await handleAdminOperations(
+    new Request('https://api.local/admin-operations', {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${nextSecJwt.token}`},
+      body: JSON.stringify({operation: 'revoke_admin_sessions'}),
+    }),
+    {
+      env: TEST_ENV,
+      port,
+      now: () => new Date((fixedNowSec + 5) * 1000),
+      fetchImpl: async () =>
+        new Response(JSON.stringify(nextSecJwt.jwks), {status: 200}),
+    },
+  );
+  assert.equal(failedRevokeTx.status, 500);
+  assert.deepEqual(port.admins[0], preRollbackAdmin);
+  assert.equal(port.auditLogs.length, preRollbackAuditCount);
+  port.simulateAuthTxFailure = 'none';
 });

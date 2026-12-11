@@ -280,10 +280,25 @@ export interface DeletionManifestItemRecord {
   deleted_at: string | null;
 }
 
+export const ADMIN_MAX_SESSION_SECONDS = 28_800;
+
 export interface AdminIdentityRecord {
   id: string;
   firebase_uid: string;
   email: string;
+  display_name?: string | null;
   is_super_admin: boolean;
   is_active: boolean;
+  last_login_at?: string | null;
+  tokens_valid_after?: string | null;
+}
+
+export interface AdminSessionDTO {
+  adminId: string;
+  email: string;
+  displayName: string | null;
+  authTimeSeconds: number;
+  sessionExpiresAt: string;
+  lastLoginAt: string | null;
+  tokensValidAfter: string | null;
 }

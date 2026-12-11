@@ -28,18 +28,20 @@ import {
   verifyFirebaseAdminJwt,
   verifyTurnstileServerToken,
 } from './security.ts';
-import type {
-  AdminIdentityRecord,
-  DeletionManifestItemRecord,
-  OrderDocumentRecord,
-  OrderRecord,
-  PricingRuleRecord,
-  PrintColorMode,
-  PrintJobRecord,
-  PrintSideMode,
-  PrinterRecord,
-  PrinterRoutingRuleRecord,
-  ShopSettingsConfig,
+import {
+  ADMIN_MAX_SESSION_SECONDS,
+  type AdminIdentityRecord,
+  type AdminSessionDTO,
+  type DeletionManifestItemRecord,
+  type OrderDocumentRecord,
+  type OrderRecord,
+  type PricingRuleRecord,
+  type PrintColorMode,
+  type PrintJobRecord,
+  type PrintSideMode,
+  type PrinterRecord,
+  type PrinterRoutingRuleRecord,
+  type ShopSettingsConfig,
 } from './types.ts';
 import {
   buildPrivateStorageObjectKey,
@@ -183,6 +185,27 @@ export interface BackendPort {
     before_state?: unknown;
     after_state?: unknown;
   }): Promise<void>;
+
+  recordAdminLoginTx(input: {
+    adminId: string;
+    isInteractiveLogin: boolean;
+    note?: string | null;
+  }): Promise<{
+    adminId: string;
+    email: string;
+    displayName: string | null;
+    lastLoginAt: string | null;
+    tokensValidAfter: string | null;
+  }>;
+  revokeAdminTokensTx(input: {
+    adminId: string;
+    action: 'ADMIN_LOGOUT' | 'REVOKE_ADMIN_SESSIONS';
+    reason?: string | null;
+  }): Promise<{
+    adminId: string;
+    tokensValidAfter: string;
+    tokensValidAfterEpochSec: number;
+  }>;
 
   // Maintenance & Admin queries
   listExpiredDraftOrders(nowIso: string): Promise<OrderRecord[]>;
@@ -1216,11 +1239,25 @@ export async function handleAdminOperations(
   );
 
   if (!authResult.ok) {
+    if (authResult.status === 403) {
+      try {
+        await deps.port.appendAdminAuditLog({
+          actor_type: 'SUPER_ADMIN',
+          actor_id: authResult.deniedUid ?? null,
+          action: 'ADMIN_ACCESS_DENIED',
+          target_type: 'admin_identities',
+          target_id: authResult.deniedUid ?? null,
+          reason: authResult.error,
+        });
+      } catch {
+        // Never leak internal audit failure or weaken 403 authorization rejection
+      }
+    }
     return errorResponse(
       req,
       deps.env,
       authResult.status,
-      authResult.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN_NOT_SUPER_ADMIN',
+      authResult.code,
       authResult.error,
     );
   }
@@ -1244,6 +1281,88 @@ export async function handleAdminOperations(
   const payload = body.payload ?? {};
 
   switch (body.operation) {
+    case 'verify_admin_session': {
+      const trigger = payload.trigger === 'login' ? 'login' : 'resume';
+      const note = typeof payload.note === 'string' ? payload.note : null;
+      try {
+        const tx = await deps.port.recordAdminLoginTx({
+          adminId,
+          isInteractiveLogin: trigger === 'login',
+          note,
+        });
+        const sessionExpiresAt = new Date(
+          (authResult.claims.authTimeSeconds + ADMIN_MAX_SESSION_SECONDS) *
+            1000,
+        ).toISOString();
+        const session: AdminSessionDTO = {
+          adminId: tx.adminId,
+          email: tx.email,
+          displayName: tx.displayName,
+          authTimeSeconds: authResult.claims.authTimeSeconds,
+          sessionExpiresAt,
+          lastLoginAt: tx.lastLoginAt,
+          tokensValidAfter: tx.tokensValidAfter,
+        };
+        return jsonResponse(req, deps.env, 200, {session});
+      } catch {
+        return errorResponse(
+          req,
+          deps.env,
+          500,
+          'ADMIN_SESSION_TX_FAILED',
+          'Failed to verify and record Super Admin session state.',
+        );
+      }
+    }
+
+    case 'record_admin_logout': {
+      const reason = typeof payload.reason === 'string' ? payload.reason : null;
+      try {
+        const revoked = await deps.port.revokeAdminTokensTx({
+          adminId,
+          action: 'ADMIN_LOGOUT',
+          reason,
+        });
+        return jsonResponse(req, deps.env, 200, {
+          loggedOut: true,
+          tokensValidAfter: revoked.tokensValidAfter,
+          tokensValidAfterEpochSec: revoked.tokensValidAfterEpochSec,
+        });
+      } catch {
+        return errorResponse(
+          req,
+          deps.env,
+          500,
+          'ADMIN_LOGOUT_TX_FAILED',
+          'Server-side session revocation could not be committed.',
+        );
+      }
+    }
+
+    case 'revoke_admin_sessions': {
+      const reason = typeof payload.reason === 'string' ? payload.reason : null;
+      try {
+        const revoked = await deps.port.revokeAdminTokensTx({
+          adminId,
+          action: 'REVOKE_ADMIN_SESSIONS',
+          reason,
+        });
+        return jsonResponse(req, deps.env, 200, {
+          revoked: true,
+          tokensValidAfter: revoked.tokensValidAfter,
+          tokensValidAfterEpochSec: revoked.tokensValidAfterEpochSec,
+        });
+      } catch {
+        return errorResponse(
+          req,
+          deps.env,
+          500,
+          'ADMIN_REVOKE_TX_FAILED',
+          'Server-side session revocation could not be committed.',
+        );
+      }
+    }
+
     case 'list_orders': {
       const orders = await deps.port.listAdminOrders();
       return jsonResponse(req, deps.env, 200, {orders});

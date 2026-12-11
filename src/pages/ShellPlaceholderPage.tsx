@@ -1,7 +1,6 @@
 import {Suspense, lazy} from 'react';
 import {ArrowRight, Layers, ShieldCheck} from 'lucide-react';
 import {
-  ADMIN_AUTH_ROUTE,
   ADMIN_ROUTES,
   PORTAL_ROUTES,
   PUBLIC_ROUTES,
@@ -185,16 +184,6 @@ export function ShellPlaceholderPage({route}: ShellPlaceholderPageProps) {
           {route.group === 'portal' ? (
             <GlassButton variant="secondary" to="/order/demo-token">
               Inspect Order Status Route
-            </GlassButton>
-          ) : null}
-          {route.group === 'admin-auth' ? (
-            <GlassButton variant="primary" to="/admin">
-              Preview Admin Shell Layout
-            </GlassButton>
-          ) : null}
-          {route.group === 'admin' ? (
-            <GlassButton variant="secondary" to={ADMIN_AUTH_ROUTE.path}>
-              Go to Admin Login Route
             </GlassButton>
           ) : null}
           <GlassButton variant="ghost" to="/">

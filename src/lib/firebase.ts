@@ -10,6 +10,14 @@ import {
   isSupported as isAnalyticsSupported,
   type Analytics,
 } from 'firebase/analytics';
+import {
+  getAuth,
+  onIdTokenChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  type Auth,
+  type User,
+} from 'firebase/auth';
 import type {ValidatedAppEnv} from './env';
 
 export interface FirebaseFoundationStatus {
@@ -52,6 +60,49 @@ export function buildFirebaseClientOptions(
 }
 
 let cachedAnalytics: Analytics | null = null;
+let cachedAuth: Auth | null = null;
+
+export function getOrInitializeFirebaseApp(
+  env: ValidatedAppEnv,
+): FirebaseApp | null {
+  const options = buildFirebaseClientOptions(env);
+  if (!options) {
+    return null;
+  }
+  return getApps().length > 0 ? getApp() : initializeApp(options);
+}
+
+export function getFirebaseAuthClient(env: ValidatedAppEnv): Auth | null {
+  if (cachedAuth) {
+    return cachedAuth;
+  }
+  const app = getOrInitializeFirebaseApp(env);
+  if (!app) {
+    return null;
+  }
+  cachedAuth = getAuth(app);
+  return cachedAuth;
+}
+
+export async function signInSuperAdminWithPassword(
+  auth: Auth,
+  email: string,
+  password: string,
+): Promise<User> {
+  const credential = await signInWithEmailAndPassword(auth, email, password);
+  return credential.user;
+}
+
+export async function signOutFirebaseClient(auth: Auth): Promise<void> {
+  await signOut(auth);
+}
+
+export function subscribeToFirebaseIdToken(
+  auth: Auth,
+  listener: (user: User | null) => void,
+): () => void {
+  return onIdTokenChanged(auth, listener);
+}
 
 export async function initializeFirebaseFoundation(
   env: ValidatedAppEnv,

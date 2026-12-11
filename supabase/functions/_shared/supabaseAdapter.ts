@@ -481,6 +481,58 @@ export class SupabaseBackendPort implements BackendPort {
     if (error) throw new Error(error.message);
   }
 
+  async recordAdminLoginTx(input: {
+    adminId: string;
+    isInteractiveLogin: boolean;
+    note?: string | null;
+  }): Promise<{
+    adminId: string;
+    email: string;
+    displayName: string | null;
+    lastLoginAt: string | null;
+    tokensValidAfter: string | null;
+  }> {
+    const {data, error} = await this.client.rpc('record_admin_login_tx', {
+      p_admin_id: input.adminId,
+      p_is_interactive_login: input.isInteractiveLogin,
+      p_note: input.note ?? null,
+    });
+    if (error) throw new Error(error.message);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error('record_admin_login_tx returned no row.');
+    return {
+      adminId: String(row.admin_id),
+      email: String(row.email),
+      displayName: (row.display_name as string | null) ?? null,
+      lastLoginAt: (row.last_login_at as string | null) ?? null,
+      tokensValidAfter: (row.tokens_valid_after as string | null) ?? null,
+    };
+  }
+
+  async revokeAdminTokensTx(input: {
+    adminId: string;
+    action: 'ADMIN_LOGOUT' | 'REVOKE_ADMIN_SESSIONS';
+    reason?: string | null;
+  }): Promise<{
+    adminId: string;
+    tokensValidAfter: string;
+    tokensValidAfterEpochSec: number;
+  }> {
+    const {data, error} = await this.client.rpc('revoke_admin_tokens_tx', {
+      p_admin_id: input.adminId,
+      p_action: input.action,
+      p_reason: input.reason ?? null,
+    });
+    if (error) throw new Error(error.message);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error('revoke_admin_tokens_tx returned no row.');
+    return {
+      adminId: String(row.admin_id),
+      tokensValidAfter: String(row.tokens_valid_after),
+      tokensValidAfterEpochSec: Number(row.tokens_valid_after_epoch_sec),
+    };
+  }
+
   async listExpiredDraftOrders(nowIso: string): Promise<OrderRecord[]> {
     const {data, error} = await this.client
       .from('print_orders')
